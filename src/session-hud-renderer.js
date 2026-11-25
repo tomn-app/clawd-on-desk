@@ -68,7 +68,7 @@ function titleFor(session) {
 // after its own chips. A fixed character budget used to cut every row for the
 // busiest possible row, leaving visible space unused on quieter rows.
 function hudDisplayTitle(value) {
-  return String(value || "").replace(/s+/g, " ").trim();
+  return String(value || "").replace(/\s+/g, " ").trim();
 }
 
 function orderedHudSessions(currentSnapshot) {

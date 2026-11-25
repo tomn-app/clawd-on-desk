@@ -342,6 +342,25 @@ describe("quota ring glyph zoom follows the exporter's artwork ratio", () => {
   });
 });
 
+describe("session HUD title keeps letters and collapses only whitespace", () => {
+  const fnSource = sessionHudRenderer.match(/function hudDisplayTitle\(value\) \{[\s\S]*?\n\}/);
+  const hudDisplayTitle = new Function(`${fnSource[0]}; return hudDisplayTitle;`)();
+
+  it("does not drop the letter s", () => {
+    assert.strictEqual(hudDisplayTitle("Unpushed commit across project"), "Unpushed commit across project");
+  });
+
+  it("collapses runs of whitespace and trims", () => {
+    assert.strictEqual(hudDisplayTitle("  fix\t\n bugs   now  "), "fix bugs now");
+  });
+
+  it("handles empty and nullish input", () => {
+    assert.strictEqual(hudDisplayTitle(null), "");
+    assert.strictEqual(hudDisplayTitle(undefined), "");
+    assert.strictEqual(hudDisplayTitle(""), "");
+  });
+});
+
 describe("Kimi quota freshness policy mirrors across browser renderers", () => {
   const dashboardRenderer = fs.readFileSync(
     path.join(__dirname, "..", "src", "dashboard-renderer.js"), "utf8"
