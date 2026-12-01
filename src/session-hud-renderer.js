@@ -289,6 +289,7 @@ function openFolderFailureText(result) {
 function createRowForSession(session, now) {
   const row = document.createElement("div");
   row.className = "row";
+  row.dataset.sessionId = session.id;
   const canFocus = session.canFocus === true;
   const feedbackText = sessionFeedbackText(session.id, now);
   if (!canFocus) {
@@ -598,6 +599,35 @@ function render() {
   }
 
   hudEl.appendChild(createPinButton(snapshot.hudPinned === true));
+  updateTallRows();
+}
+
+// A title that overflows one line gets a second (clamped) line and a 36px
+// row. Measured at rest, single-line, with hover-only details hidden, so the
+// result does not flip as the cursor moves. Main sizes the window from the
+// reported ids; a resize (width or text scale) re-measures.
+let lastReportedTallIds = null;
+function updateTallRows() {
+  const rows = [...hudEl.querySelectorAll(".row[data-session-id]")];
+  hudEl.classList.add("hud-measuring");
+  for (const row of rows) row.classList.remove("row-tall");
+  const tallIds = [];
+  for (const row of rows) {
+    const title = row.querySelector(".left > .title");
+    if (!title || title.classList.contains("title-tagged-fallback")
+      || title.classList.contains("session-inline-feedback")) continue;
+    if (title.scrollWidth > title.clientWidth + 1) tallIds.push(row.dataset.sessionId);
+  }
+  for (const row of rows) {
+    if (tallIds.includes(row.dataset.sessionId)) row.classList.add("row-tall");
+  }
+  hudEl.classList.remove("hud-measuring");
+  const key = JSON.stringify(tallIds);
+  if (key === lastReportedTallIds) return;
+  lastReportedTallIds = key;
+  if (window.sessionHudAPI && typeof window.sessionHudAPI.reportTallRows === "function") {
+    window.sessionHudAPI.reportTallRows(tallIds);
+  }
 }
 
 function updateElapsedLabels() {
@@ -622,6 +652,7 @@ async function init() {
   i18nPayload = await window.sessionHudAPI.getI18n() || i18nPayload;
   render();
   setInterval(updateElapsedLabels, 1000);
+  window.addEventListener("resize", updateTallRows);
 }
 
 init().catch((err) => {

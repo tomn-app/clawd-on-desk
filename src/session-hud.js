@@ -23,6 +23,11 @@ const HUD_CONTEXT_USAGE_WIDTH_BUMP = 20;
 // tag alongside status/context chips, folder actions and the pin.
 const HUD_TAGGED_FALLBACK_WIDTH_BUMP = 72;
 const HUD_ROW_HEIGHT = 28;
+// A row whose title does not fit on one line grows to two clamped lines.
+// Must match .row.row-tall in session-hud.html.
+const HUD_ROW_TALL_HEIGHT = 36;
+// Cap on how many ids the renderer may report; well above any row cap.
+const HUD_MAX_TALL_ROW_IDS = 64;
 const HUD_MAX_EXPANDED_ROWS = 3;
 const HUD_MAX_EXPANDED_ROWS_LABELS = 5;
 const HUD_HEIGHT = HUD_ROW_HEIGHT + HUD_BORDER_Y;
@@ -210,9 +215,35 @@ function countQuotaCoins(snapshot, showQuota, hiddenQuotaProviders, shownQuotaPr
   return ringGeom.countQuotaCoins(snapshot, showQuota, hiddenQuotaProviders, shownQuotaProviders);
 }
 
-function computeHudHeight(rowCount) {
+function computeHudHeight(rowCount, tallRowCount = 0) {
   if (!Number.isFinite(rowCount) || rowCount <= 0) return HUD_ROW_HEIGHT;
-  return rowCount * HUD_ROW_HEIGHT + HUD_BORDER_Y;
+  const tall = Number.isFinite(tallRowCount)
+    ? Math.max(0, Math.min(Math.floor(tallRowCount), rowCount))
+    : 0;
+  return rowCount * HUD_ROW_HEIGHT + tall * (HUD_ROW_TALL_HEIGHT - HUD_ROW_HEIGHT) + HUD_BORDER_Y;
+}
+
+// The renderer reports which session rows needed a second title line. Only
+// expanded rows can be tall (the folded summary row never wraps), and ids
+// that are no longer on screen simply stop counting.
+function countTallRows(layout, tallRowIds) {
+  if (!layout || !Array.isArray(layout.expanded) || !tallRowIds || tallRowIds.size === 0) return 0;
+  return layout.expanded.filter((session) => session && tallRowIds.has(session.id)).length;
+}
+
+function normalizeTallRowIds(value) {
+  if (!Array.isArray(value)) return null;
+  const ids = new Set();
+  for (const id of value.slice(0, HUD_MAX_TALL_ROW_IDS)) {
+    if (typeof id === "string" && id) ids.add(id);
+  }
+  return ids;
+}
+
+function sameIdSet(a, b) {
+  if (a.size !== b.size) return false;
+  for (const id of a) if (!b.has(id)) return false;
+  return true;
 }
 
 function computeHudReservedOffset(cardHeight) {
@@ -357,6 +388,7 @@ module.exports = function initSessionHud(ctx) {
   }
   let lastHudHeight = HUD_ROW_HEIGHT;
   let lastHudLayout = null;
+  let tallRowIds = new Set();
   let pollTimer = null;
   let clickRevealed = false;
   let visibleHoldUntil = 0;
@@ -470,7 +502,7 @@ module.exports = function initSessionHud(ctx) {
     let contentBounds = null;
     if (hudEnabled && hasSessions) {
       const layout = computeHudLayout(snapshot, currentLayoutOptions());
-      const height = computeHudHeight(layout.rowCount);
+      const height = computeHudHeight(layout.rowCount, countTallRows(layout, tallRowIds));
       const computed = computeSessionHudBounds({ hitRect, anchorRect, workArea, width, height, scale, widthScale });
       contentBounds = computed && computed.contentBounds;
     }
@@ -871,6 +903,13 @@ module.exports = function initSessionHud(ctx) {
     if (isWin) hudWindow.setAlwaysOnTop(true, WIN_TOPMOST_LEVEL);
     if (typeof ctx.guardAlwaysOnTop === "function") ctx.guardAlwaysOnTop(hudWindow);
 
+    // Scoped to this window's webContents, so no other renderer can resize it.
+    hudWindow.webContents.ipc.on("session-hud:tall-rows", (_event, ids) => {
+      const next = normalizeTallRowIds(ids);
+      if (!next || sameIdSet(next, tallRowIds)) return;
+      tallRowIds = next;
+      repositionSessionHud();
+    });
     hudWindow.loadFile(path.join(__dirname, "session-hud.html"));
     hudWindow.webContents.once("did-finish-load", () => {
       didFinishLoad = true;
@@ -883,6 +922,7 @@ module.exports = function initSessionHud(ctx) {
     hudWindow.on("closed", () => {
       cancelHiddenDestroy("hud");
       hudWindow = null;
+      tallRowIds = new Set();
       didFinishLoad = false;
       hudFlippedAbove = false;
       notifyReservedOffsetIfChanged();
@@ -914,7 +954,7 @@ module.exports = function initSessionHud(ctx) {
       ? ctx.getNearestWorkArea(cx, cy)
       : { x: 0, y: 0, width: 1280, height: 800 };
     const layout = computeHudLayout(snapshot, currentLayoutOptions());
-    const height = computeHudHeight(layout.rowCount);
+    const height = computeHudHeight(layout.rowCount, countTallRows(layout, tallRowIds));
     const hasTaggedFallback = layoutHasTaggedFallback(layout);
     const width = currentHudWidth(hasTaggedFallback);
     const widthScale = getHudWidthScale(scale, hasTaggedFallback);
@@ -1044,6 +1084,7 @@ module.exports = function initSessionHud(ctx) {
     ringDidFinishLoad = false;
     lastHudHeight = HUD_ROW_HEIGHT;
     lastHudLayout = null;
+    tallRowIds = new Set();
     notifyReservedOffsetIfChanged();
   }
 
@@ -1070,6 +1111,8 @@ module.exports.__test = {
   computeHudLayout,
   getHudMaxExpandedRows,
   computeHudHeight,
+  countTallRows,
+  normalizeTallRowIds,
   countQuotaCoins,
   computeHudReservedOffset,
   isHudSession,
@@ -1088,6 +1131,7 @@ module.exports.__test = {
     HUD_TAGGED_FALLBACK_WIDTH_BUMP,
     HUD_HEIGHT,
     HUD_ROW_HEIGHT,
+    HUD_ROW_TALL_HEIGHT,
     HUD_MAX_EXPANDED_ROWS,
     HUD_MAX_EXPANDED_ROWS_LABELS,
     HUD_WINDOW_SHELL,

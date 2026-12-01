@@ -210,6 +210,21 @@ body { padding: 2px 3px 8px; }
   font-weight: 500;
 }
 
+/* A title too long for one line wraps to two; session-hud.js sizes the
+   window from HUD_ROW_TALL_HEIGHT, so keep the two in step. */
+.row.row-tall {
+  height: 36px;
+  flex-basis: 36px;
+}
+.row.row-tall .left > .title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 13px;
+}
+
 .row.row-tagged-fallback { gap: 4px; }
 /* The tag must survive the squeeze, but the *label* is what gives way.
    Giving .left a min-content floor reserved the widest possible
@@ -267,6 +282,10 @@ body { padding: 2px 3px 8px; }
 .row:hover .elapsed { display: block !important; }
 .row:hover .focus-unavailable,
 .row:hover .open-folder-button { display: flex !important; }
+/* Title wrapping is measured as if nothing were hovered. */
+.hud.hud-measuring .row .elapsed,
+.hud.hud-measuring .row .focus-unavailable,
+.hud.hud-measuring .row .open-folder-button { display: none !important; }
 
 .elapsed {
   min-width: 0;

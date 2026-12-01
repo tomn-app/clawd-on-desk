@@ -844,3 +844,44 @@ describe("quota ring selection eligibility", () => {
     assert.match(hud, /shownQuotaProviders: Array\.isArray\(ctx\.quotaRingShownProviders\) \? ctx\.quotaRingShownProviders : null/);
   });
 });
+
+describe("session HUD two-line titles", () => {
+  const { countTallRows, normalizeTallRowIds } = sessionHud.__test;
+  const hudHtml = fs.readFileSync(path.join(__dirname, "..", "src", "session-hud.html"), "utf8");
+  const hudRenderer = fs.readFileSync(path.join(__dirname, "..", "src", "session-hud-renderer.js"), "utf8");
+
+  it("adds the tall-row difference for each wrapped title", () => {
+    const extra = constants.HUD_ROW_TALL_HEIGHT - constants.HUD_ROW_HEIGHT;
+    assert.strictEqual(computeHudHeight(3), 3 * constants.HUD_ROW_HEIGHT + 2);
+    assert.strictEqual(computeHudHeight(3, 2), 3 * constants.HUD_ROW_HEIGHT + 2 * extra + 2);
+    assert.strictEqual(computeHudHeight(2, 9), 2 * constants.HUD_ROW_TALL_HEIGHT + 2, "never more tall rows than rows");
+    assert.strictEqual(computeHudHeight(2, -1), computeHudHeight(2));
+    assert.strictEqual(computeHudHeight(2, NaN), computeHudHeight(2));
+  });
+
+  it("counts only expanded rows the renderer reported", () => {
+    const layout = { expanded: [{ id: "a" }, { id: "b" }], folded: [{ id: "c" }] };
+    assert.strictEqual(countTallRows(layout, new Set(["a", "c", "gone"])), 1);
+    assert.strictEqual(countTallRows(layout, new Set()), 0);
+    assert.strictEqual(countTallRows(null, new Set(["a"])), 0);
+  });
+
+  it("accepts only arrays of non-empty strings from the renderer", () => {
+    assert.strictEqual(normalizeTallRowIds("a"), null);
+    assert.deepStrictEqual([...normalizeTallRowIds(["a", "", 3, "a", "b"])], ["a", "b"]);
+    assert.strictEqual(normalizeTallRowIds(Array.from({ length: 500 }, (_, i) => `s${i}`)).size, 64);
+  });
+
+  it("keeps the CSS tall-row height in step with the sizing constant", () => {
+    const m = hudHtml.match(/\.row\.row-tall\s*\{[^}]*height:\s*(\d+)px;/);
+    assert.ok(m, "missing .row.row-tall height");
+    assert.strictEqual(Number(m[1]), constants.HUD_ROW_TALL_HEIGHT);
+    assert.match(hudHtml, /-webkit-line-clamp:\s*2;/);
+  });
+
+  it("measures wrapping at rest and reports it to main", () => {
+    assert.match(hudRenderer, /hudEl\.classList\.add\("hud-measuring"\)/);
+    assert.match(hudRenderer, /reportTallRows\(tallIds\)/);
+    assert.match(hudRenderer, /addEventListener\("resize", updateTallRows\)/);
+  });
+});
