@@ -83,24 +83,43 @@ function orderedHudSessions(currentSnapshot) {
   return ordered.concat(missing).filter(isHudSession);
 }
 
+// State chips render as a compact icon; the translated label stays available
+// as the tooltip and accessible name so nothing is lost by dropping the text.
+function chipSvg(paths) {
+  return `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths.map((d) => `<path d="${d}"/>`).join("")}</svg>`;
+}
+
+const CHIP_ICONS = {
+  thinking: chipSvg(["M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5", "M9 18h6", "M10 22h4"]),
+  working: chipSvg(["M13 2 3 14h9l-1 8 10-12h-9l1-8z"]),
+  executing: chipSvg(["M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"]),
+  juggling: chipSvg(["M12 2 2 7l10 5 10-5-10-5z", "M2 17l10 5 10-5", "M2 12l10 5 10-5"]),
+  sweeping: chipSvg(["M12 22v-6", "M12 8V2", "m15 19-3-3-3 3", "m15 5-3 3-3-3", "M4 12h16"]),
+  notification: chipSvg(["M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0z", "M12 7v6", "M12 17h.01"]),
+  worktree: chipSvg(["M6 3v12", "M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6z", "M6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6z", "M18 9a9 9 0 0 1-9 9"]),
+  interrupted: chipSvg(["M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0z", "M15 9l-6 6", "M9 9l6 6"]),
+  running: chipSvg(["M6 3l14 9-14 9V3z"]),
+  recovered: chipSvg(["M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8", "M3 3v5h5"]),
+};
+
 const STATE_CHIP_MAP = {
-  thinking: { key: "sessionThinking", cls: "chip-thinking" },
-  working: { key: "sessionWorking", cls: "chip-working" },
-  executing: { key: "sessionExecuting", cls: "chip-working" },
-  juggling: { key: "sessionJuggling", cls: "chip-juggling" },
+  thinking: { key: "sessionThinking", cls: "chip-thinking", icon: "thinking" },
+  working: { key: "sessionWorking", cls: "chip-working", icon: "working" },
+  executing: { key: "sessionExecuting", cls: "chip-working", icon: "executing" },
+  juggling: { key: "sessionJuggling", cls: "chip-juggling", icon: "juggling" },
 };
 
 const EVENT_CHIP_MAP = {
-  PreCompact: { key: "sessionSweeping", cls: "chip-sweeping" },
-  PreCompress: { key: "sessionSweeping", cls: "chip-sweeping" },
-  PermissionRequest: { key: "sessionNotification", cls: "chip-notification" },
-  Elicitation: { key: "sessionNotification", cls: "chip-notification" },
-  Notification: { key: "sessionNotification", cls: "chip-notification" },
-  WorktreeCreate: { key: "sessionWorktree", cls: "chip-worktree" },
+  PreCompact: { key: "sessionSweeping", cls: "chip-sweeping", icon: "sweeping" },
+  PreCompress: { key: "sessionSweeping", cls: "chip-sweeping", icon: "sweeping" },
+  PermissionRequest: { key: "sessionNotification", cls: "chip-notification", icon: "notification" },
+  Elicitation: { key: "sessionNotification", cls: "chip-notification", icon: "notification" },
+  Notification: { key: "sessionNotification", cls: "chip-notification", icon: "notification" },
+  WorktreeCreate: { key: "sessionWorktree", cls: "chip-worktree", icon: "worktree" },
 };
 
 function makeChipInfo(entry) {
-  return entry ? { label: t(entry.key), cls: entry.cls } : null;
+  return entry ? { label: t(entry.key), cls: entry.cls, icon: entry.icon } : null;
 }
 
 function hasActiveSubagents(session) {
@@ -114,10 +133,10 @@ function showUnreadCompletion(session) {
 function stateChipInfo(session) {
   if (snapshot.hudShowStateLabels === false) {
     return session && session.startupRecovered
-      ? { label: t("sessionRecovered"), cls: "chip-recovered" }
+      ? { label: t("sessionRecovered"), cls: "chip-recovered", icon: "recovered" }
       : null;
   }
-  if (session.badge === "interrupted") return { label: t("sessionBadgeInterrupted"), cls: "chip-interrupted" };
+  if (session.badge === "interrupted") return { label: t("sessionBadgeInterrupted"), cls: "chip-interrupted", icon: "interrupted" };
   if (session.pendingAttention) return makeChipInfo(EVENT_CHIP_MAP.PermissionRequest);
   const rawEvent = session && session.lastEvent && session.lastEvent.rawEvent;
   const eventChip = makeChipInfo(EVENT_CHIP_MAP[rawEvent]);
@@ -128,14 +147,14 @@ function stateChipInfo(session) {
     const stateChip = makeChipInfo(STATE_CHIP_MAP[session.state]);
     if (stateChip) {
       return session.startupRecovered
-        ? { label: `${t("sessionRecovered")} · ${stateChip.label}`, cls: `${stateChip.cls} chip-recovered` }
+        ? { label: `${t("sessionRecovered")} · ${stateChip.label}`, cls: `${stateChip.cls} chip-recovered`, icon: stateChip.icon }
         : stateChip;
     }
-    if (session.startupRecovered) return { label: t("sessionRecovered"), cls: "chip-recovered" };
-    return { label: t("sessionBadgeRunning"), cls: "chip-working" };
+    if (session.startupRecovered) return { label: t("sessionRecovered"), cls: "chip-recovered", icon: "recovered" };
+    return { label: t("sessionBadgeRunning"), cls: "chip-working", icon: "running" };
   }
   if (session.badge === "interrupted") {
-    return { label: t("sessionBadgeInterrupted"), cls: "chip-interrupted" };
+    return { label: t("sessionBadgeInterrupted"), cls: "chip-interrupted", icon: "interrupted" };
   }
   return null;
 }
@@ -397,8 +416,16 @@ function createRowForSession(session, now) {
   const chipInfo = feedbackText ? null : stateChipInfo(session);
   if (chipInfo) {
     const chip = document.createElement("span");
-    chip.className = `state-chip ${chipInfo.cls}`;
-    chip.textContent = chipInfo.label;
+    const iconSvg = CHIP_ICONS[chipInfo.icon];
+    chip.className = `state-chip ${chipInfo.cls}${iconSvg ? " state-chip-icon" : ""}`;
+    if (iconSvg) {
+      chip.innerHTML = iconSvg;
+      chip.title = chipInfo.label;
+      chip.setAttribute("aria-label", chipInfo.label);
+      chip.setAttribute("role", "img");
+    } else {
+      chip.textContent = chipInfo.label;
+    }
     right.appendChild(chip);
     hasRightContent = true;
   }
