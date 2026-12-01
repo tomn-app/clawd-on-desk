@@ -32,32 +32,29 @@ function mkSession(id, overrides = {}) {
 }
 
 describe("session HUD geometry", () => {
-  it("uses wider HUD widths when state labels are enabled", () => {
-    assert.strictEqual(
-      getHudWidth(true, true),
-      constants.HUD_WIDTH_LABELS - constants.HUD_LABELS_ONLY_WIDTH_TRIM
-    );
-    assert.strictEqual(
-      getHudWidth(false, true),
-      constants.HUD_WIDTH_LABELS_COMPACT - constants.HUD_LABELS_ONLY_WIDTH_TRIM
-    );
-    assert.strictEqual(getHudWidth(true, false), constants.HUD_WIDTH);
-    assert.strictEqual(getHudWidth(false, false), constants.HUD_WIDTH_COMPACT);
-    assert.strictEqual(
-      getHudWidth(true, true, true),
-      constants.HUD_WIDTH_LABELS + constants.HUD_CONTEXT_USAGE_WIDTH_BUMP
-    );
+  it("keeps one compact width whatever state labels and elapsed time are set to", () => {
+    for (const elapsed of [true, false]) {
+      for (const labels of [true, false]) {
+        assert.strictEqual(getHudWidth(elapsed, labels), constants.HUD_WIDTH);
+        assert.strictEqual(
+          getHudWidth(elapsed, labels, true),
+          constants.HUD_WIDTH + constants.HUD_CONTEXT_USAGE_WIDTH_BUMP
+        );
+      }
+    }
+    assert.ok(constants.HUD_WIDTH + constants.HUD_CONTEXT_USAGE_WIDTH_BUMP <= 240,
+      "icon-sized state and context keep the HUD narrow");
 
     const result = computeSessionHudBounds({
       hitRect: { left: 10, top: 80, right: 90, bottom: 160 },
       workArea: { x: 0, y: 0, width: 800, height: 600 },
-      width: constants.HUD_WIDTH_COMPACT,
+      width: constants.HUD_WIDTH,
     });
 
-    assert.strictEqual(result.contentBounds.width, constants.HUD_WIDTH_COMPACT);
+    assert.strictEqual(result.contentBounds.width, constants.HUD_WIDTH);
     assert.strictEqual(
       result.bounds.width,
-      constants.HUD_WIDTH_COMPACT + constants.HUD_WINDOW_SHELL.left + constants.HUD_WINDOW_SHELL.right
+      constants.HUD_WIDTH + constants.HUD_WINDOW_SHELL.left + constants.HUD_WINDOW_SHELL.right
     );
   });
 
@@ -86,9 +83,10 @@ describe("session HUD geometry", () => {
   // on, elapsed and context usage off.
   it("gives the tightest labeled configuration room for a tag, a status label and the pin", () => {
     const narrowest = getHudWidth(false, true, false, true);
-    assert.ok(
-      narrowest >= constants.HUD_WIDTH_LABELS_COMPACT,
-      "the tightest tagged width must reach the full label width"
+    assert.strictEqual(
+      narrowest,
+      constants.HUD_WIDTH + constants.HUD_TAGGED_FALLBACK_WIDTH_BUMP,
+      "the tightest tagged width still reserves the tag's room"
     );
   });
 
@@ -188,14 +186,15 @@ describe("session HUD geometry", () => {
     });
 
     assert.strictEqual(result.flippedAbove, true);
+    const expectedX = 360 - constants.HUD_WIDTH / 2;
     assert.deepStrictEqual(result.contentBounds, {
-      x: 240,
+      x: expectedX,
       y: 520 - constants.HUD_HEIGHT - constants.HUD_PET_GAP,
       width: constants.HUD_WIDTH,
       height: constants.HUD_HEIGHT,
     });
     assert.deepStrictEqual(result.bounds, {
-      x: 240 - constants.HUD_WINDOW_SHELL.left,
+      x: expectedX - constants.HUD_WINDOW_SHELL.left,
       y: 520 - constants.HUD_HEIGHT - constants.HUD_PET_GAP - constants.HUD_WINDOW_SHELL.top,
       width: constants.HUD_WIDTH + constants.HUD_WINDOW_SHELL.left + constants.HUD_WINDOW_SHELL.right,
       height: constants.HUD_HEIGHT + constants.HUD_WINDOW_SHELL.top + constants.HUD_WINDOW_SHELL.bottom,
@@ -265,7 +264,7 @@ describe("session HUD geometry", () => {
   it("dampens large-text HUD width while keeping height and gaps at full scale", () => {
     const scale = 1.5;
     const widthScale = getHudWidthScale(scale);
-    const width = constants.HUD_WIDTH_LABELS + constants.HUD_CONTEXT_USAGE_WIDTH_BUMP;
+    const width = 356; // an explicit wide user width
     const result = computeSessionHudBounds({
       hitRect: { left: 10, top: 80, right: 90, bottom: 160 },
       workArea: { x: 0, y: 0, width: 1200, height: 900 },
@@ -313,7 +312,7 @@ describe("session HUD geometry", () => {
     const widthScale = getHudWidthScale(scale);
     const hitRect = { left: 100, top: 80, right: 260, bottom: 240 };
     const workArea = { x: 0, y: 0, width: 2000, height: 1200 };
-    const width = constants.HUD_WIDTH_LABELS + constants.HUD_CONTEXT_USAGE_WIDTH_BUMP; // 356
+    const width = 356; // an explicit wide user width
 
     const scaled = computeSessionHudBounds({ hitRect, workArea, width, scale, widthScale });
     const pad = Math.round(constants.HOT_ZONE_PAD * scale);

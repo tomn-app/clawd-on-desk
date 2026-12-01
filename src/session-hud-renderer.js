@@ -184,6 +184,7 @@ function usageChipInfo(session) {
     }
     return {
       label: `${percent}%`,
+      percent,
       cls: percent >= 90 ? "usage-hot" : (percent >= 75 ? "usage-warm" : "usage-neutral"),
       title,
     };
@@ -194,6 +195,18 @@ function usageChipInfo(session) {
     cls: "usage-neutral",
     title: t("sessionHudContextUsageTooltipUnknownLimit").replace("{used}", usedLabel),
   };
+}
+
+// Context usage with a known limit renders as a 14px ring instead of a "73%"
+// pill, so it costs a fixed sliver of row width; the number lives in the tooltip.
+const USAGE_RING_R = 9;
+const USAGE_RING_C = 2 * Math.PI * USAGE_RING_R;
+function usageRingSvg(percent) {
+  const filled = (Math.max(0, Math.min(100, percent)) / 100) * USAGE_RING_C;
+  return `<svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">`
+    + `<circle class="usage-ring-track" cx="12" cy="12" r="${USAGE_RING_R}" fill="none" stroke="currentColor" stroke-width="4"/>`
+    + `<circle cx="12" cy="12" r="${USAGE_RING_R}" fill="none" stroke="currentColor" stroke-width="4" `
+    + `stroke-dasharray="${filled.toFixed(2)} ${USAGE_RING_C.toFixed(2)}" transform="rotate(-90 12 12)"/></svg>`;
 }
 
 const BELL_SVG = `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 22c1.1 0 2-.9 2-2h-4c0 1.1.9 2 2 2zm6-6v-5c0-3.07-1.64-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.63 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z"/></svg>`;
@@ -286,9 +299,25 @@ function createRowForSession(session, now) {
   const left = document.createElement("div");
   left.className = "left";
 
-  const dot = document.createElement("span");
-  dot.className = `dot dot-${hasActiveSubagents(session) && session.badge !== "interrupted" ? "running" : (session.badge || "idle")}`;
-  left.appendChild(dot);
+  // The live state sits where the status dot would be, as a coloured icon,
+  // instead of a text pill on the right that ate title width. Rows with no
+  // live state (done, idle) keep the plain dot.
+  const dotState = hasActiveSubagents(session) && session.badge !== "interrupted" ? "running" : (session.badge || "idle");
+  const chipInfo = feedbackText ? null : stateChipInfo(session);
+  const iconSvg = chipInfo && CHIP_ICONS[chipInfo.icon];
+  if (iconSvg) {
+    const chip = document.createElement("span");
+    chip.className = `state-chip ${chipInfo.cls}${dotState === "running" ? " state-chip-live" : ""}`;
+    chip.innerHTML = iconSvg;
+    chip.title = chipInfo.label;
+    chip.setAttribute("aria-label", chipInfo.label);
+    chip.setAttribute("role", "img");
+    left.appendChild(chip);
+  } else {
+    const dot = document.createElement("span");
+    dot.className = `dot dot-${dotState}`;
+    left.appendChild(dot);
+  }
 
   if (session.iconUrl) {
     const img = document.createElement("img");
@@ -413,19 +442,10 @@ function createRowForSession(session, now) {
     hasRightContent = true;
   }
 
-  const chipInfo = feedbackText ? null : stateChipInfo(session);
-  if (chipInfo) {
+  if (chipInfo && !iconSvg) {
     const chip = document.createElement("span");
-    const iconSvg = CHIP_ICONS[chipInfo.icon];
-    chip.className = `state-chip ${chipInfo.cls}${iconSvg ? " state-chip-icon" : ""}`;
-    if (iconSvg) {
-      chip.innerHTML = iconSvg;
-      chip.title = chipInfo.label;
-      chip.setAttribute("aria-label", chipInfo.label);
-      chip.setAttribute("role", "img");
-    } else {
-      chip.textContent = chipInfo.label;
-    }
+    chip.className = `state-chip ${chipInfo.cls}`;
+    chip.textContent = chipInfo.label;
     right.appendChild(chip);
     hasRightContent = true;
   }
@@ -433,8 +453,15 @@ function createRowForSession(session, now) {
   const usageInfo = feedbackText ? null : usageChipInfo(session);
   if (usageInfo && usageInfo.label) {
     const chip = document.createElement("span");
-    chip.className = `usage-chip ${usageInfo.cls}`;
-    chip.textContent = usageInfo.label;
+    if (Number.isFinite(usageInfo.percent)) {
+      chip.className = `usage-chip usage-ring ${usageInfo.cls}`;
+      chip.innerHTML = usageRingSvg(usageInfo.percent);
+      chip.setAttribute("aria-label", usageInfo.title);
+      chip.setAttribute("role", "img");
+    } else {
+      chip.className = `usage-chip ${usageInfo.cls}`;
+      chip.textContent = usageInfo.label;
+    }
     chip.title = usageInfo.title;
     right.appendChild(chip);
     hasRightContent = true;

@@ -178,8 +178,8 @@ describe("session HUD visual shell", () => {
     assert.match(sessionHudHtml, /\.hud\s*\{[\s\S]*background:\s*var\(--hud-bg\);[\s\S]*\}/);
   });
 
-  it("reserves row-level space for the auto-hide pin button", () => {
-    assert.match(sessionHudHtml, /\.hud\.has-pin\s+\.row\s*\{[\s\S]*padding-right:\s*28px;[\s\S]*\}/);
+  it("reserves space for the auto-hide pin button on the first row only", () => {
+    assert.match(sessionHudHtml, /\.hud\.has-pin\s+\.row:first-child\s*\{[\s\S]*?padding-right:\s*24px;[\s\S]*?\}/);
     assert.doesNotMatch(sessionHudHtml, /\.hud\.has-pin\s+\.row\s+\.right\s*\{[\s\S]*padding-right:/);
   });
 

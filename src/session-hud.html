@@ -58,8 +58,10 @@ body { padding: 2px 3px 8px; }
   position: relative;
 }
 
-.hud.has-pin .row {
-  padding-right: 28px;
+/* The pin floats over the top-right corner, so only the first row has to
+   leave room for it; every other row gets its full width back. */
+.hud.has-pin .row:first-child {
+  padding-right: 24px;
 }
 
 .pin-btn {
@@ -104,8 +106,8 @@ body { padding: 2px 3px 8px; }
   flex: 0 0 28px;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 0 10px;
+  gap: 6px;
+  padding: 0 8px;
   cursor: pointer;
   transition: background 80ms ease;
 }
@@ -118,8 +120,8 @@ body { padding: 2px 3px 8px; }
    The parent row tooltip includes the localized full step count. */
 .plan-progress-track {
   position: absolute;
-  left: 10px;
-  right: 10px;
+  left: 8px;
+  right: 8px;
   bottom: 0;
   height: 2px;
   background: rgba(37, 99, 235, 0.12);
@@ -154,7 +156,7 @@ body { padding: 2px 3px 8px; }
 .row .left {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   flex: 1 1 auto;
   min-width: 0;
 }
@@ -238,7 +240,7 @@ body { padding: 2px 3px 8px; }
   flex: 0 1 auto;
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   font-weight: 400;
   line-height: 1;
   color: var(--text-muted);
@@ -254,6 +256,17 @@ body { padding: 2px 3px 8px; }
   overflow: hidden;
   white-space: nowrap;
 }
+
+/* Secondary details only appear while the row is hovered, so at rest the
+   title keeps that width. Bells, status and context stay visible. */
+.elapsed,
+.focus-unavailable,
+.open-folder-button {
+  display: none !important;
+}
+.row:hover .elapsed { display: block !important; }
+.row:hover .focus-unavailable,
+.row:hover .open-folder-button { display: flex !important; }
 
 .elapsed {
   min-width: 0;
@@ -273,13 +286,24 @@ body { padding: 2px 3px 8px; }
   border-radius: 3px;
   white-space: nowrap;
 }
-.state-chip-icon {
-  display: inline-flex;
+/* Status icon in the dot's slot: the chip colour without the pill. */
+.left .state-chip {
+  display: flex;
   align-items: center;
   justify-content: center;
-  padding: 2px 3px;
+  flex: 0 0 auto;
+  width: 11px;
+  height: 11px;
+  padding: 0;
+  background: none;
+  border: 0;
 }
-.state-chip-icon svg { display: block; }
+.left .state-chip svg { display: block; }
+.left .state-chip.chip-recovered { opacity: 0.65; }
+.left .state-chip-live { animation: dot-pulse 1.6s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .left .state-chip-live { animation: none; }
+}
 .chip-thinking { background: rgba(99, 102, 241, 0.13); color: #6366f1; }
 .chip-working { background: rgba(22, 163, 74, 0.13); color: #16a34a; }
 .chip-juggling { background: rgba(245, 158, 11, 0.15); color: #b45309; }
@@ -297,6 +321,15 @@ body { padding: 2px 3px 8px; }
   border-radius: 3px;
   white-space: nowrap;
 }
+.usage-chip.usage-ring {
+  display: flex;
+  align-items: center;
+  padding: 0;
+  background: none;
+}
+.usage-ring svg { display: block; }
+.usage-ring .usage-ring-track { opacity: 0.22; }
+.usage-ring.usage-neutral { color: var(--text-muted); }
 .profile-chip {
   flex: 0 0 auto;
   font-size: 10px;

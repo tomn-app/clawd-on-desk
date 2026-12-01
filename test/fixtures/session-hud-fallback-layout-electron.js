@@ -138,7 +138,11 @@ async function main() {
                 right: rect(".right"), row: row.getBoundingClientRect().toJSON(),
                 contentRight: row.getBoundingClientRect().right - Number.parseFloat(getComputedStyle(row).paddingRight)
                   * Number.parseFloat(getComputedStyle(document.documentElement).zoom),
-                chips: [...row.querySelectorAll(".state-chip, .usage-chip, .completion-bell, .focus-unavailable, .open-folder-button")]
+                // Secondary items in .right; hover-only ones (display:none at
+                // rest) have no box and are skipped. The status icon now lives
+                // in .left and is audited against the pin below.
+                chips: [...row.querySelectorAll(".right .state-chip, .usage-chip, .completion-bell, .focus-unavailable, .open-folder-button")]
+                  .filter(chip => chip.getClientRects().length > 0)
                   .map(chip => chip.getBoundingClientRect().toJSON()),
                 stateChips: [...row.querySelectorAll(".state-chip")]
                   .map(chip => chip.getBoundingClientRect().toJSON()),

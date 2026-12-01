@@ -13,12 +13,12 @@ const isMac = process.platform === "darwin";
 const isWin = process.platform === "win32";
 
 const HUD_BORDER_Y = 2;
-const HUD_WIDTH = 240;
-const HUD_WIDTH_COMPACT = 190;
-const HUD_WIDTH_LABELS = 320;
-const HUD_WIDTH_LABELS_COMPACT = 260;
-const HUD_CONTEXT_USAGE_WIDTH_BUMP = 36;
-const HUD_LABELS_ONLY_WIDTH_TRIM = 36;
+// State shows as an icon in the dot's slot and elapsed time only on hover, so
+// neither reserves window width any more; every extra pixel goes to the title.
+const HUD_WIDTH = 220;
+// A known-limit context reading is a 14px ring; an unknown-limit one is a
+// short token count ("220k").
+const HUD_CONTEXT_USAGE_WIDTH_BUMP = 20;
 // Room for a visible folder ellipsis, the preserved separator and a ten-digit
 // tag alongside status/context chips, folder actions and the pin.
 const HUD_TAGGED_FALLBACK_WIDTH_BUMP = 72;
@@ -309,20 +309,14 @@ function computeSessionHudBounds({ hitRect, anchorRect, workArea, width = HUD_WI
 }
 
 function getHudWidth(showElapsed = true, showStateLabels = true, showContextUsage = false, hasTaggedFallback = false, preferredWidth = 0) {
-  const base = showStateLabels === false
-    ? (showElapsed === false ? HUD_WIDTH_COMPACT : HUD_WIDTH)
-    : (showElapsed === false ? HUD_WIDTH_LABELS_COMPACT : HUD_WIDTH_LABELS);
-  let width;
-  if (showStateLabels !== false && showContextUsage !== true) {
-    width = Math.max(HUD_WIDTH_COMPACT, base - HUD_LABELS_ONLY_WIDTH_TRIM);
-  } else {
-    width = showContextUsage === true ? base + HUD_CONTEXT_USAGE_WIDTH_BUMP : base;
-  }
+  // showElapsed / showStateLabels stay in the signature for callers, but
+  // neither costs resting width (hover-only time, icon-sized state).
+  void showElapsed;
+  void showStateLabels;
+  const width = showContextUsage === true ? HUD_WIDTH + HUD_CONTEXT_USAGE_WIDTH_BUMP : HUD_WIDTH;
   // A tagged fallback row appends " · <tag>" to the title. The tag stays at
-  // its intrinsic width while the folder label ellipsizes, so the narrow
-  // label-only widths (notably showElapsed=false) no longer fit tag + status
-  // label + pin side by side. Widen the window for those rows instead of
-  // letting the row overflow under the pin.
+  // its intrinsic width while the folder label ellipsizes; widen the window
+  // so the tag, chips and pin fit side by side instead of overflowing.
   const autoWidth = hasTaggedFallback ? width + HUD_TAGGED_FALLBACK_WIDTH_BUMP : width;
   // The user's width is a floor: chips, actions and tags keep the room the
   // automatic width reserves for them, and the extra goes to the title.
@@ -1090,11 +1084,7 @@ module.exports.__test = {
   pointInHotZone,
   constants: {
     HUD_WIDTH,
-    HUD_WIDTH_COMPACT,
-    HUD_WIDTH_LABELS,
-    HUD_WIDTH_LABELS_COMPACT,
     HUD_CONTEXT_USAGE_WIDTH_BUMP,
-    HUD_LABELS_ONLY_WIDTH_TRIM,
     HUD_TAGGED_FALLBACK_WIDTH_BUMP,
     HUD_HEIGHT,
     HUD_ROW_HEIGHT,
