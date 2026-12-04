@@ -23,8 +23,23 @@ describe("parseSessionRecord", () => {
       isArchived: true, lastFocusedAt: 10, lastTurnEdgeAt: "bad",
     }));
     assert.deepStrictEqual(r, {
-      ids: ["cur-12345678", "old-12345678"], isArchived: true, lastFocusedAt: 10, lastTurnEdgeAt: 0,
+      ids: ["cur-12345678", "old-12345678"], sessionId: null, parentSessionId: null, isSideChat: false,
+      isArchived: true, lastFocusedAt: 10, lastTurnEdgeAt: 0,
     });
+  });
+
+  it("recognizes a /btw side chat and its parent", () => {
+    const r = parseSessionRecord(JSON.stringify({
+      sessionId: "local_side", cliSessionId: "side-1234",
+      spawnedFrom: { sessionId: "local_parent", btw: true, sideSession: true },
+    }));
+    assert.strictEqual(r.isSideChat, true);
+    assert.strictEqual(r.parentSessionId, "local_parent");
+    const fork = parseSessionRecord(JSON.stringify({
+      cliSessionId: "fork-1234", spawnedFrom: { sessionId: "local_parent", userFork: true },
+    }));
+    assert.strictEqual(fork.isSideChat, false);
+    assert.strictEqual(fork.parentSessionId, null);
   });
 
   it("rejects broken or foreign JSON", () => {
@@ -81,6 +96,23 @@ describe("createClaudeDesktopSessionFiles", () => {
     assert.deepStrictEqual(reader.getState("cccccccc"), { archived: true, unread: false });
     assert.strictEqual(reader.getState("missing1"), null);
     assert.strictEqual(reader.getState(undefined), null);
+  });
+
+  it("archives a side chat with its parent and never holds it as unread", async () => {
+    const { write, reader } = setup();
+    write("local_p.json", { sessionId: "local_p", cliSessionId: "pppppppp", isArchived: true, lastFocusedAt: 100 });
+    write("local_s.json", {
+      sessionId: "local_s", cliSessionId: "ssssssss", lastFocusedAt: 50, lastTurnEdgeAt: 900,
+      spawnedFrom: { sessionId: "local_p", btw: true },
+    });
+    write("local_q.json", { sessionId: "local_q", cliSessionId: "qqqqqqqq", lastFocusedAt: 200 });
+    write("local_t.json", {
+      sessionId: "local_t", cliSessionId: "tttttttt", lastFocusedAt: 60, lastTurnEdgeAt: 900,
+      spawnedFrom: { sessionId: "local_q", btw: true },
+    });
+    await reader.refresh({ force: true });
+    assert.deepStrictEqual(reader.getState("ssssssss"), { archived: true, unread: false });
+    assert.deepStrictEqual(reader.getState("tttttttt"), { archived: false, unread: false });
   });
 
   it("throttles refreshes and picks up changed and deleted files", async () => {

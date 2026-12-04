@@ -16,6 +16,13 @@
 //                                      session counts as viewed until another
 //                                      session's lastFocusedAt (or forever if
 //                                      it is still the most recently focused).
+//   sessionId                          local_<uuid>, this record's own id
+//   spawnedFrom { btw, sessionId }     a /btw side chat and its parent. A side
+//                                      chat has no sidebar row of its own: it is
+//                                      archived with its parent, and once its
+//                                      panel is closed it is never "viewed"
+//                                      again, so it must not hold the HUD as
+//                                      unread.
 // If the files are missing or change shape, getState() returns null and the
 // caller keeps its old behavior.
 
@@ -38,8 +45,13 @@ function parseSessionRecord(text) {
   if (Array.isArray(parsed.priorCliSessionIds)) {
     for (const id of parsed.priorCliSessionIds) if (typeof id === "string") ids.push(id);
   }
+  const spawnedFrom = parsed.spawnedFrom && typeof parsed.spawnedFrom === "object" ? parsed.spawnedFrom : null;
+  const isSideChat = !!spawnedFrom && spawnedFrom.btw === true && spawnedFrom.detached !== true;
   return {
     ids,
+    sessionId: typeof parsed.sessionId === "string" ? parsed.sessionId : null,
+    parentSessionId: isSideChat && typeof spawnedFrom.sessionId === "string" ? spawnedFrom.sessionId : null,
+    isSideChat,
     isArchived: parsed.isArchived === true,
     lastFocusedAt: finiteOr0(parsed.lastFocusedAt),
     lastTurnEdgeAt: finiteOr0(parsed.lastTurnEdgeAt),
@@ -92,9 +104,15 @@ function createClaudeDesktopSessionFiles(options = {}) {
 
     const records = [...fileCache.values()].map((c) => c.record);
     const unread = computeUnread(records);
+    const archivedBySessionId = new Map();
+    for (const r of records) if (r.sessionId) archivedBySessionId.set(r.sessionId, r.isArchived);
     const next = new Map();
     records.forEach((r, i) => {
-      const state = { archived: r.isArchived, unread: unread[i] };
+      const parentArchived = r.parentSessionId ? archivedBySessionId.get(r.parentSessionId) === true : false;
+      const state = {
+        archived: r.isArchived || parentArchived,
+        unread: r.isSideChat ? false : unread[i],
+      };
       // The current cliSessionId wins over another file's prior id.
       next.set(r.ids[0], state);
       for (const id of r.ids.slice(1)) if (!next.has(id)) next.set(id, state);
