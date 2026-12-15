@@ -1008,6 +1008,11 @@ function createAgentRuntimeMain(options = {}) {
     return isLocalQoderSession(session) ? session : null;
   }
 
+  function isQoderDesktopSession(session) {
+    return !disposed && isAgentEnabled("qoder") && isLocalQoderSession(session)
+      && qoderDesktopTitleTracker.hasDesktopRow(session.rawSessionId);
+  }
+
   function noteQoderExternalTitle(sessionId, title) {
     const session = localQoderSession(sessionId);
     if (!session || !title) return;
@@ -1241,9 +1246,8 @@ function createAgentRuntimeMain(options = {}) {
     // an agent is disabled, dismissing the bubble must release that hold too.
     if (agentId === "kimi-cli" && state && typeof state.disposeAllKimiPermissionState === "function") {
       const disposed = state.disposeAllKimiPermissionState();
-      if (disposed && typeof state.resolveDisplayState === "function" && typeof state.setState === "function") {
-        const resolved = state.resolveDisplayState();
-        state.setState(resolved, state.getSvgOverride ? state.getSvgOverride(resolved) : undefined);
+      if (disposed && typeof state.reselectMainPetAfter === "function") {
+        state.reselectMainPetAfter("kimi-cli");
       }
     }
     return removed;
@@ -1575,6 +1579,7 @@ function createAgentRuntimeMain(options = {}) {
     getCopilotTerminalWaitSessionIds: copilotTerminalWait.getPendingSessionIds,
     clearCopilotTerminalWaitSession: copilotTerminalWait.clearSession,
     getKiroDesktopPendingSessionIds: kiroDesktop.getPendingSessionIds,
+    isQoderDesktopSession,
     clearKiroDesktopSession: kiroDesktop.clearSession,
     clearKiroDesktopReminderCards: kiroDesktop.clearCards,
     resyncKiroDesktopReminderCards: kiroDesktop.resyncReminderCards,

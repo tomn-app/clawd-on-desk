@@ -73,12 +73,24 @@ function registerPetInteractionIpc(options = {}) {
     "setLowPowerIdlePaused"
   );
   const setAccessoryMirror = options.setAccessoryMirror || (() => {});
+  // Re-sends the current state so the renderer can swap a theme's static
+  // deep-sleep substitute in or out after its power policy changed.
+  const refreshLowPowerVisual = options.refreshLowPowerVisual || (() => false);
+  const isReactionVisualActive = options.isReactionVisualActive || (() => false);
   const settleVisual = options.settleVisual || (() => false);
   const syncDisplayedVisualGeometry = options.syncDisplayedVisualGeometry || (() => {});
   // #640: the editing-overlap dodge defers its hit-window click-through write
   // while a drag is in flight; drag-lock release must re-run the sync so the
   // state the drag ended in (overlapping or not) gets applied.
   const syncImeEditingPetDodge = options.syncImeEditingPetDodge || (() => {});
+  // Gravity: a drag released in mid-air falls to the floor, or is thrown when
+  // released fast.
+  const startGravityFall = options.startGravityFall || (() => false);
+  const beginGravityDrag = options.beginGravityDrag || (() => {});
+  const recordGravityDragSample = options.recordGravityDragSample || (() => {});
+  const endGravityPress = options.endGravityPress || (() => false);
+  const isGravityFalling = options.isGravityFalling || (() => false);
+  const setGravityFallEndHandler = options.setGravityFallEndHandler || (() => {});
   const statPath = requiredDependency(options.statPath, "statPath");
   const openTerminalAt = requiredDependency(options.openTerminalAt, "openTerminalAt");
   const dropLog = options.dropLog || (() => {});
@@ -87,13 +99,51 @@ function registerPetInteractionIpc(options = {}) {
     : process.platform === "darwin";
   const disposers = [];
 
+  // The pet keeps its drag pose while falling: the hit window's
+  // end-drag-reaction is held until the fall ends (landed or caught mid-air).
+  let dragReactionEndHeld = false;
+  // The renderer's landing squash may still be running (up to 360 ms) when a
+  // new drag takes over; that drag ends it, so it can't carry into the drag
+  // pose or around the next throw's spin pivot.
+  let landingSquashShown = false;
+  function finishGravityFall(landed, landing) {
+    if (landed) {
+      if (landing && landing.intensity > 0) {
+        sendToRenderer("gravity-landed", landing.intensity);
+        landingSquashShown = true;
+      }
+      flushRuntimeStateToPrefs();
+      reassertWinTopmost();
+      scheduleHwndRecovery();
+      syncHitWin();
+      syncDisplayedVisualGeometry();
+      repositionFloatingBubbles();
+    }
+    if (!dragReactionEndHeld) return;
+    dragReactionEndHeld = false;
+    sendToRenderer("end-drag-reaction");
+  }
+  // All fall entry points share this end handler.
+  setGravityFallEndHandler(finishGravityFall);
+
   function on(channel, listener) {
     ipcMain.on(channel, listener);
     disposers.push(() => ipcMain.removeListener(channel, listener));
   }
 
+  function handle(channel, handler) {
+    ipcMain.handle(channel, handler);
+    disposers.push(() => ipcMain.removeHandler(channel));
+  }
+
   on("show-context-menu", showContextMenu);
-  on("drag-move", () => moveWindowForDrag());
+  // invoke, not send: the reply is the hit renderer's backpressure signal.
+  handle("drag-move", () => {
+    options.onDragWatchdogMove?.();
+    moveWindowForDrag();
+    // Positions during the drag measure the throw on release.
+    recordGravityDragSample();
+  });
   on("pet-visual-ready", (event) => recoverVisiblePetAfterRendererLoad(event));
   on("pet-visual-settled", (event, payload) => settleVisual(event, payload));
 
@@ -108,6 +158,18 @@ function registerPetInteractionIpc(options = {}) {
   on("low-power-idle-paused", (_event, paused) => {
     setLowPowerIdlePaused(!!paused);
   });
+  on("low-power-visual-refresh", (_event, request) => {
+    const state = request && typeof request.state === "string" ? request.state : null;
+    const file = request && typeof request.file === "string" ? request.file : null;
+    if (!state || !file || isMiniTransitioning()) return;
+    // A late request (the pet moved on, the theme changed) yields to the
+    // current state; that state's own request already resolved the asset.
+    if (state !== getCurrentState() || file !== getCurrentSvg()) return;
+    // Re-rendering would cancel the reaction; the state re-sent when it ends
+    // picks the right asset.
+    if (isReactionVisualActive()) return;
+    refreshLowPowerVisual();
+  });
   // The renderer is the only side that knows whether the accessory ended up
   // mirrored (mini edge flip composed with the asset-direction flip). Hit
   // geometry consumes this instead of predicting it.
@@ -115,17 +177,27 @@ function registerPetInteractionIpc(options = {}) {
     setAccessoryMirror(!!mirrored);
   });
 
-  on("drag-lock", (_event, locked) => {
-    setDragLocked(!!locked);
+  on("drag-lock", (_event, locked, pointerType, dragId, releaseDelta) => {
+    setDragLocked(!!locked, releaseDelta);
     if (locked) {
+      options.onDragWatchdogStart?.({ dragId, pointerType });
+      options.onDragLockAcquired?.();
       setMouseOverPet(true);
       cancelRoam();
+      beginGravityDrag();
+      if (landingSquashShown) {
+        landingSquashShown = false;
+        sendToRenderer("gravity-squash-end");
+      }
       beginDragSnapshot();
     } else {
+      options.onDragWatchdogEnd?.();
       clearDragSnapshot();
       syncHitWin();
       syncDisplayedVisualGeometry();
       syncImeEditingPetDodge();
+      // A click on a falling pet sends no drag-end: let it fall again.
+      endGravityPress();
     }
   });
 
@@ -134,13 +206,22 @@ function registerPetInteractionIpc(options = {}) {
     if (requestDragReaction) requestDragReaction(normalized);
     else sendToRenderer("start-drag-reaction", normalized);
   });
-  on("end-drag-reaction", () => sendToRenderer("end-drag-reaction"));
+  on("end-drag-reaction", () => {
+    if (isGravityFalling()) {
+      dragReactionEndHeld = true;
+      return;
+    }
+    sendToRenderer("end-drag-reaction");
+  });
   on("play-click-reaction", (_event, svg, duration) => {
     if (requestClickReaction) requestClickReaction(svg, duration);
     else sendToRenderer("play-click-reaction", svg, duration);
   });
 
-  on("drag-end", () => {
+  // `intentional` is true only when the hit window ended the drag on its
+  // pointerup; menu, lost capture or focus and the other interruptions send it
+  // false, so they drop the pet instead of throwing it.
+  on("drag-end", (_event, intentional) => {
     try {
       if (!isMiniMode() && !isMiniTransitioning()) {
         if (!getDisableMiniMode()) checkMiniModeSnap();
@@ -159,9 +240,12 @@ function registerPetInteractionIpc(options = {}) {
           syncDisplayedVisualGeometry();
           repositionFloatingBubbles();
           refreshIdleVisualAfterDrag();
+          // Gravity on: a pet released in mid-air drops to the floor.
+          startGravityFall(finishGravityFall, intentional === true);
         }
       }
     } finally {
+      options.onDragWatchdogEnd?.();
       setDragLocked(false);
       clearDragSnapshot();
       // Normally the preceding drag-lock(false) already re-ran the dodge, but

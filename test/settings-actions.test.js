@@ -230,10 +230,10 @@ describe("updateRegistry pure-data validators", () => {
       "sessionHudEnabled", "sessionHudShowElapsed", "sessionHudShowContextUsage", "sessionHudShowQuota", "sessionHudCleanupDetached",
       "sessionHudShowStateLabels", "sessionHudPinned",
       "miniMode", "openAtLoginHydrated", "soundMuted", "bubbleFollowPet",
-      "hideBubbles", "permissionBubblesEnabled", "lowPowerIdleMode",
+      "hideBubbles", "permissionBubblesEnabled", "lowPowerIdleMode", "deepSleepAnimationOnAc",
       "testReactionsEnabled",
       "allowEdgePinning", "disableMiniMode", "codexHookHealthNotifyEnabled",
-      "quotaMergeSources", "freeRoam", "roamConstrainAxis", "idleActivities",
+      "quotaMergeSources", "freeRoam", "roamConstrainAxis", "gravity", "idleActivities",
       "petAlwaysOnTop",
     ]) {
       assert.strictEqual(updateRegistry[key](true, deps).status, "ok", `${key}(true)`);

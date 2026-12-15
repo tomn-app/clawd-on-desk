@@ -51,11 +51,19 @@ contextBridge.exposeInMainWorld("electronAPI", {
   onMiniModeChange: (cb) => ipcRenderer.on("mini-mode-change", (_, enabled, edge, options) => cb(enabled, edge, options)),
   onMiniClip: (cb) => ipcRenderer.on("mini-clip", (_, info) => cb(info)),
   onLowPowerIdleModeChange: (cb) => ipcRenderer.on("low-power-idle-mode-change", (_, enabled) => cb(enabled)),
+  onDeepSleepAnimationOnAcChange: (cb) => ipcRenderer.on("deep-sleep-animation-on-ac-change", (_, enabled) => cb(enabled)),
   onPetHiddenChange: (cb) => ipcRenderer.on("pet-hidden-change", (_, hidden) => cb(hidden)),
   onSystemWake: (cb) => ipcRenderer.on("system-wake", (_, payload) => cb(payload)),
   // Reaction control (from main, relayed from hit window)
   onStartDragReaction: (cb) => ipcRenderer.on("start-drag-reaction", (_, requestOrDirection, legacyDirection) => cb(requestOrDirection, legacyDirection)),
   onEndDragReaction: (cb) => ipcRenderer.on("end-drag-reaction", () => cb()),
+  onGravityLanded: (cb) => ipcRenderer.on("gravity-landed", (_, intensity) => cb(
+    Number.isFinite(intensity) ? Math.min(1, Math.max(0, intensity)) : 1
+  )),
+  onGravitySquashEnd: (cb) => ipcRenderer.on("gravity-squash-end", () => cb()),
+  onGravityRotation: (cb) => ipcRenderer.on("gravity-rotation", (_, degrees) => cb(
+    Number.isFinite(degrees) ? degrees : 0
+  )),
   onPlayClickReaction: (cb) => ipcRenderer.on("play-click-reaction", (_, requestOrSvg, duration, options) => cb(requestOrSvg, duration, options)),
   onCancelClickReaction: (cb) => ipcRenderer.on("cancel-click-reaction", () => cb()),
   onPlayTestReaction: (cb) => ipcRenderer.on("play-test-reaction", (_, result) => {
@@ -85,6 +93,10 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.send("pet-visual-settled", safe);
   },
   setLowPowerIdlePaused: (paused) => ipcRenderer.send("low-power-idle-paused", !!paused),
+  requestLowPowerVisualRefresh: (request) => ipcRenderer.send("low-power-visual-refresh", {
+    state: request && typeof request.state === "string" ? request.state : null,
+    file: request && typeof request.file === "string" ? request.file : null,
+  }),
   reportSystemWakeStatus: (payload) => ipcRenderer.send("system-wake-status", payload),
   reportAccessoryMirror: (mirrored) => ipcRenderer.send("accessory-mirror", !!mirrored),
 });

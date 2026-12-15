@@ -7,6 +7,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const RENDERER = path.join(__dirname, "..", "src", "renderer.js");
+const RENDERER_BASE_URL = "file:///clawd/src/index.html";
 const ACCESSORY_LAYOUT = path.join(__dirname, "..", "src", "pet-accessory-layout.js");
 const ACCESSORY_MIRROR = path.join(__dirname, "..", "src", "pet-accessory-mirror.js");
 const ACCESSORY_DESCRIPTOR = path.join(__dirname, "..", "src", "pet-accessory-descriptor.js");
@@ -171,6 +172,10 @@ class FakeElement {
     return this.attributes.get(name) || "";
   }
 
+  removeAttribute(name) {
+    this.attributes.delete(name);
+  }
+
   hasAttribute(name) {
     return this.attributes.has(name);
   }
@@ -251,6 +256,21 @@ function createRendererHarness(options = {}) {
   const mouthAccessory = new FakeElement("object");
   mouthAccessory.id = "clawd-mouth-accessory";
   mouthAccessory.className = "clawd-accessory";
+  const ballsLayer = new FakeElement("div");
+  ballsLayer.id = "pet-balls-layer";
+  ballsLayer.style.display = "none";
+  const balls = new FakeElement("object");
+  balls.id = "clawd-balls";
+  balls.className = "clawd-balls-object";
+  const ballsDataWrites = [];
+  let ballsData = "";
+  Object.defineProperty(balls, "data", {
+    get: () => ballsData,
+    set(value) {
+      ballsData = value;
+      ballsDataWrites.push(value);
+    },
+  });
   const effectStage = new FakeElement("div");
   effectStage.id = "pet-effect-stage";
   const particleLayer = new FakeElement("div");
@@ -276,6 +296,8 @@ function createRendererHarness(options = {}) {
   assetDirectionStage.appendChild(mediaLayer);
   assetDirectionStage.appendChild(accessoryLayer);
   assetDirectionStage.appendChild(mouthAccessoryLayer);
+  assetDirectionStage.appendChild(ballsLayer);
+  ballsLayer.appendChild(balls);
   mediaLayer.appendChild(clawd);
   accessoryLayer.appendChild(accessory);
   mouthAccessoryLayer.appendChild(mouthAccessory);
@@ -290,19 +312,26 @@ function createRendererHarness(options = {}) {
     ["pet-media-layer", mediaLayer],
     ["pet-accessory-layer", accessoryLayer],
     ["pet-mouth-accessory-layer", mouthAccessoryLayer],
+    ["pet-balls-layer", ballsLayer],
     ["pet-effect-stage", effectStage],
     ["pet-particle-layer", particleLayer],
     ["clawd", clawd],
     ["clawd-accessory", accessory],
     ["clawd-mouth-accessory", mouthAccessory],
+    ["clawd-balls", balls],
   ]);
   const documentListeners = new Map();
 
   const document = {
+    baseURI: RENDERER_BASE_URL,
     hidden: false,
     documentElement: new FakeElement("html"),
     getElementById(id) {
       return elementsById.get(id) || null;
+    },
+    querySelector(selector) {
+      if (selector !== "#pet-media-layer > object#clawd") return null;
+      return mediaLayer.children.find((child) => child.tagName === "OBJECT" && child.id === "clawd") || null;
     },
     createElement(tagName) {
       return new FakeElement(tagName);
@@ -322,8 +351,18 @@ function createRendererHarness(options = {}) {
   });
   const windowListeners = new Map();
   const mediaQueries = [];
+  const getComputedStyle = (el) => ({
+    opacity: el.style.opacity || "1",
+    transform: el.style.transform || "none",
+    visibility: document.documentElement.classList.contains("pet-hidden")
+      ? "hidden"
+      : el.style.visibility || "visible",
+    display: el.style.display || "block",
+  });
   const context = {
     document,
+    getComputedStyle,
+    URL,
     window: {
       themeConfig: {
         assetsPath: "../assets/svg",
@@ -346,7 +385,7 @@ function createRendererHarness(options = {}) {
           },
         };
       },
-      getComputedStyle: (el) => ({ opacity: el.style.opacity || "1" }),
+      getComputedStyle,
       addEventListener(event, callback) {
         windowListeners.set(event, callback);
       },
@@ -390,6 +429,9 @@ function createRendererHarness(options = {}) {
       audioInstances.push(this);
     },
   };
+  // The VM has no navigator unless a test supplies one (a fake BatteryManager
+  // source for the deep-sleep-on-AC switch, #1449).
+  if (options.navigator) context.navigator = options.navigator;
   context.globalThis = context;
 
 const source = `${readNormalized(ACCESSORY_LAYOUT)}
@@ -399,6 +441,11 @@ ${readNormalized(RENDERER)}
 globalThis.__rendererTest = {
   initWithConfig,
   swapToFile,
+  withoutAccessoryLayoutRefresh(callback) {
+    const refresh = refreshAccessoryLayout;
+    refreshAccessoryLayout = () => {};
+    try { return callback(); } finally { refreshAccessoryLayout = refresh; }
+  },
   startDragReaction,
   endDragReaction,
   cancelReaction,
@@ -418,6 +465,7 @@ globalThis.__rendererTest = {
   attachEyeTracking,
   isEyeTrackingReady,
   setLowPowerIdleMode,
+  setDeepSleepAnimationOnAc,
   setCurrentState(value) { currentState = value; },
   setLayeredTrackingForTest(document) {
     _trackingLayers = { test: { wrappers: [], maxOffset: 1, ease: 1, x: 0, y: 0 } };
@@ -452,8 +500,11 @@ globalThis.__rendererTest = {
   get accessoryAssetLoadTimer() { return _accessorySlots.head.assetLoadTimer; },
   get accessoryAssetSettled() { return _accessorySlots.head.assetSettled; },
   get accessorySlots() { return _accessorySlots; },
+  get jugglingFrontCallbacks() { return [jugglingFront.timer, jugglingFront.raf]; },
   get lastAccessoryGeneration() { return _lastAccessoryGeneration; },
   get lowPowerSvgPaused() { return lowPowerSvgPaused; },
+  get powerSourceOnAc() { return powerSourceOnAc; },
+  get deepSleepPlaybackAllowed() { return deepSleepPlaybackAllowed; },
   get eyeTarget() { return eyeTarget; },
 };`;
   vm.runInNewContext(source, context);
@@ -467,6 +518,9 @@ globalThis.__rendererTest = {
     assetDirectionStage,
     accessory,
     mouthAccessory,
+    ballsLayer,
+    balls,
+    ballsDataWrites,
     particleLayer,
     clawd,
     timers,
@@ -644,7 +698,44 @@ describe("renderer directional drag reactions (#620)", () => {
     assert.strictEqual(harness.api.activeSwapToken, token);
     assert.strictEqual(harness.api.currentDisplayedSvg, "codex-pet-idle-loop.svg");
     assert.strictEqual(attached.root.getAttribute("data-clawd-codex-pet-visual"), "idle-loop");
+    assert.strictEqual(attached.root.hasAttribute("data-clawd-drag-direction"), false);
     assert.strictEqual(harness.mediaLayer.querySelectorAll("object.clawd-object, img.clawd-img").length, 1);
+  });
+
+  it("keeps the last facing until the drag visual changes, even across a quick redrag (#1433)", () => {
+    const harness = makeUniversalCodexPetHarness();
+    const { root, objectEl } = commitUniversalCodexPet(harness, "codex-pet-idle-loop.svg", "idle-loop");
+    const { onStartDragReaction, onEndDragReaction, onStateChange } = harness.electronHandlers;
+
+    onStartDragReaction("left");
+    onEndDragReaction();
+    // Main has not sent the next visual yet. Removing left here shows the right row.
+    assert.strictEqual(harness.api.isDragReacting, false);
+    assert.strictEqual(harness.api.currentDragDirection, null);
+    assert.strictEqual(root.getAttribute("data-clawd-codex-pet-visual"), "drag-directional");
+    assert.strictEqual(root.getAttribute("data-clawd-drag-direction"), "left");
+
+    onStartDragReaction("right");
+    onEndDragReaction();
+    assert.strictEqual(root.getAttribute("data-clawd-drag-direction"), "right");
+    onStateChange("working", "codex-pet-running-loop.svg");
+    assert.strictEqual(harness.api.clawdEl, objectEl);
+    assert.strictEqual(root.getAttribute("data-clawd-codex-pet-visual"), "running-loop");
+    assert.strictEqual(root.hasAttribute("data-clawd-drag-direction"), false);
+    assert.strictEqual(root.getAttribute("data-clawd-drag-directional"), "v1");
+  });
+
+  it("does not reuse a left drag for a directionless Codex Pet preview after idle (#1433)", () => {
+    const harness = makeUniversalCodexPetHarness();
+    const { root, objectEl } = commitUniversalCodexPet(harness, "codex-pet-idle-loop.svg", "idle-loop");
+    harness.electronHandlers.onStartDragReaction("left");
+    harness.electronHandlers.onEndDragReaction();
+    harness.electronHandlers.onStateChange("idle", "codex-pet-idle-loop.svg");
+    harness.electronHandlers.onPlayClickReaction("codex-pet-drag-directional-loop.svg", 1000, { settingsPreview: true });
+
+    assert.strictEqual(harness.api.clawdEl, objectEl);
+    assert.strictEqual(root.getAttribute("data-clawd-codex-pet-visual"), "drag-directional");
+    assert.notStrictEqual(root.getAttribute("data-clawd-drag-direction"), "left");
   });
 
   it("restarts an already selected universal one-shot without replacing its object", () => {
@@ -3167,6 +3258,540 @@ describe("renderer low-power idle mode", () => {
   });
 });
 
+describe("renderer deep sleep on AC (#1449)", () => {
+  const CLOUDLING_SVG = "cloudling-sleeping.svg";
+  const CLOUDLING_STATIC = "cloudling-sleeping-static.png";
+
+  // A stand-in for Blink's BatteryManager: one object whose `charging` is the
+  // last value it received, with chargingchange fired after it updates.
+  function createFakeBattery(charging) {
+    const listeners = [];
+    return {
+      charging,
+      listeners,
+      addEventListener(type, callback) {
+        if (type === "chargingchange") listeners.push(callback);
+      },
+      setCharging(value) {
+        this.charging = value;
+        for (const callback of [...listeners]) callback();
+      },
+    };
+  }
+
+  // With `firstRead`, the first call returns firstRead(); later calls follow `mode`.
+  function createBatteryNavigator(battery, mode = "resolve", { firstRead = null } = {}) {
+    const nav = {
+      calls: 0,
+      resolve: null,
+      getBattery() {
+        nav.calls += 1;
+        if (nav.calls === 1 && firstRead) return firstRead();
+        if (mode === "reject") return Promise.reject(new Error("NotAllowedError"));
+        if (mode === "throw") throw new Error("SecurityError");
+        if (mode === "pending") {
+          return new Promise((resolve) => { nav.resolve = () => resolve(battery); });
+        }
+        return Promise.resolve(battery);
+      },
+    };
+    return nav;
+  }
+
+  const flushMicrotasks = () => new Promise((resolve) => setImmediate(resolve));
+
+  function graceTimers(harness) {
+    return harness.activeTimers().filter((timer) => timer.ms === 5000);
+  }
+
+  function fireGrace(harness) {
+    const timers = graceTimers(harness);
+    assert.strictEqual(timers.length, 1, "exactly one pause grace timer should be pending");
+    timers[0].cleared = true;
+    timers[0].callback();
+  }
+
+  function powerWarnings(harness) {
+    return harness.warnings.filter((warning) => warning.includes("power source unavailable"));
+  }
+
+  async function createSleepingClawd({ charging = true, mode = "resolve", enable = true } = {}) {
+    const battery = createFakeBattery(charging);
+    const nav = createBatteryNavigator(battery, mode);
+    const harness = createRendererHarness({ navigator: nav });
+    const svg = attachFakeSvgDocument(harness.clawd);
+    harness.api.setCurrentState("sleeping");
+    harness.api.scheduleLowPowerIdlePause();
+    if (enable) {
+      harness.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+      await flushMicrotasks();
+    }
+    return { battery, nav, harness, svg };
+  }
+
+  function cloudlingRequest(generation) {
+    return {
+      themeId: "cloudling",
+      logicalState: "sleeping",
+      displayState: "sleeping",
+      file: CLOUDLING_SVG,
+      source: "state",
+      visualGeneration: generation,
+    };
+  }
+
+  // `dragSvg` is the shape main sends after the user swaps the drag animation
+  // in Settings: the new file only, no left/right files.
+  async function createSleepingCloudling({ charging = false, dragSvg = null } = {}) {
+    const battery = createFakeBattery(charging);
+    const nav = createBatteryNavigator(battery);
+    const harness = createRendererHarness({
+      navigator: nav,
+      themeConfig: {
+        ...(dragSvg ? { dragSvg, dragSvgs: { left: null, right: null } } : {}),
+        rendering: {
+          objectChannelFiles: [CLOUDLING_SVG],
+          lowPowerStaticImageOverrides: {
+            sleeping: { from: CLOUDLING_SVG, to: CLOUDLING_STATIC },
+          },
+        },
+      },
+    });
+    harness.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+    await flushMicrotasks();
+    harness.electronHandlers.onStateChange(cloudlingRequest(1));
+    harness.api.pendingNext.listeners.get("load")();
+    return { battery, nav, harness };
+  }
+
+  function refreshRequests(harness) {
+    return harness.electronCalls
+      .filter((call) => call.name === "requestLowPowerVisualRefresh")
+      // Built inside the VM realm; compare as plain data.
+      .map((call) => JSON.parse(JSON.stringify(call.args[0])));
+  }
+
+  function lastSettlement(harness) {
+    const settled = harness.electronCalls.filter((call) => call.name === "notifyPetVisualSettled");
+    return settled.length ? settled[settled.length - 1].args[0] : null;
+  }
+
+  it("does not read the power source while the switch is off", async () => {
+    const { nav, harness } = await createSleepingClawd({ enable: false });
+    harness.electronHandlers.onDeepSleepAnimationOnAcChange(false);
+    harness.electronHandlers.onPetHiddenChange(true);
+    harness.electronHandlers.onPetHiddenChange(false);
+    harness.electronHandlers.onSystemWake({ id: "wake-off", trigger: "resume", attempt: 0 });
+    await flushMicrotasks();
+
+    assert.strictEqual(nav.calls, 0);
+    assert.strictEqual(harness.api.shouldPauseForLowPower(), true);
+  });
+
+  it("keeps deep sleep paused until the first power reading arrives", async () => {
+    const { nav, harness, svg } = await createSleepingClawd({ mode: "pending", enable: false });
+    fireGrace(harness);
+    assert.strictEqual(harness.api.lowPowerSvgPaused, true);
+
+    harness.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+    await flushMicrotasks();
+    assert.strictEqual(nav.calls, 1);
+    assert.strictEqual(harness.api.powerSourceOnAc, null);
+    assert.strictEqual(harness.api.lowPowerSvgPaused, true, "no reading yet counts as paused");
+    assert.ok(svg.svgDoc.getElementById("clawd-low-power-pause-svg"));
+
+    nav.resolve();
+    await flushMicrotasks();
+    assert.strictEqual(harness.api.powerSourceOnAc, true);
+    assert.strictEqual(harness.api.lowPowerSvgPaused, false);
+    assert.strictEqual(svg.svgDoc.getElementById("clawd-low-power-pause-svg"), null);
+    assert.strictEqual(graceTimers(harness).length, 0);
+  });
+
+  for (const [label, navigatorFor] of [
+    ["navigator is missing", () => undefined],
+    ["getBattery is missing", () => ({})],
+    ["getBattery rejects", (battery) => createBatteryNavigator(battery, "reject")],
+    ["getBattery throws", (battery) => createBatteryNavigator(battery, "throw")],
+  ]) {
+    it(`stays paused and logs once when ${label}`, async () => {
+      const battery = createFakeBattery(true);
+      const harness = createRendererHarness({ navigator: navigatorFor(battery) });
+      attachFakeSvgDocument(harness.clawd);
+      harness.api.setCurrentState("sleeping");
+      harness.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+      await flushMicrotasks();
+      harness.electronHandlers.onDeepSleepAnimationOnAcChange(false);
+      // This reads again and fails the same way; the log still holds one line.
+      harness.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+      await flushMicrotasks();
+
+      assert.strictEqual(harness.api.powerSourceOnAc, null);
+      harness.api.scheduleLowPowerIdlePause();
+      fireGrace(harness);
+      assert.strictEqual(harness.api.lowPowerSvgPaused, true);
+      assert.strictEqual(powerWarnings(harness).length, 1);
+    });
+  }
+
+  for (const [label, firstRead] of [
+    ["rejects", () => Promise.reject(new Error("NotAllowedError"))],
+    ["resolves an object without addEventListener", () => Promise.resolve({})],
+  ]) {
+    it(`reads again when the switch is turned back on after the first read ${label}`, async () => {
+      const battery = createFakeBattery(true);
+      const nav = createBatteryNavigator(battery, "resolve", { firstRead });
+      const harness = createRendererHarness({ navigator: nav });
+      attachFakeSvgDocument(harness.clawd);
+      harness.api.setCurrentState("sleeping");
+      harness.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+      await flushMicrotasks();
+      assert.strictEqual(harness.api.powerSourceOnAc, null);
+
+      harness.electronHandlers.onDeepSleepAnimationOnAcChange(false);
+      harness.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+      await flushMicrotasks();
+
+      assert.strictEqual(nav.calls, 2);
+      assert.strictEqual(harness.api.powerSourceOnAc, true);
+      assert.strictEqual(harness.api.shouldPauseForLowPower(), false);
+      assert.strictEqual(powerWarnings(harness).length, 1);
+    });
+  }
+
+  it("reads again when getBattery appears after the first read found none", async () => {
+    const battery = createFakeBattery(true);
+    const nav = {};
+    const harness = createRendererHarness({ navigator: nav });
+    harness.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+    harness.electronHandlers.onDeepSleepAnimationOnAcChange(false);
+    nav.getBattery = () => Promise.resolve(battery);
+    harness.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+    await flushMicrotasks();
+
+    assert.strictEqual(harness.api.powerSourceOnAc, true);
+    assert.strictEqual(powerWarnings(harness).length, 1);
+  });
+
+  it("logs a read that never answers, and still takes a late answer", async () => {
+    const battery = createFakeBattery(true);
+    const nav = createBatteryNavigator(battery, "pending");
+    const harness = createRendererHarness({ navigator: nav });
+    attachFakeSvgDocument(harness.clawd);
+    harness.api.setCurrentState("sleeping");
+    const before = harness.timers.length;
+    harness.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+    const readTimeout = harness.timers.slice(before).find((timer) => !timer.cleared);
+    assert.ok(readTimeout, "the read should arm a timeout");
+    readTimeout.cleared = true;
+    readTimeout.callback();
+    assert.strictEqual(powerWarnings(harness).length, 1);
+    assert.strictEqual(harness.api.shouldPauseForLowPower(), true);
+
+    // A timeout is not a failure: that read is still pending, so a second
+    // switch-on must not start another one.
+    harness.electronHandlers.onDeepSleepAnimationOnAcChange(false);
+    harness.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+    assert.strictEqual(nav.calls, 1);
+
+    nav.resolve();
+    await flushMicrotasks();
+    assert.strictEqual(harness.api.powerSourceOnAc, true);
+    assert.strictEqual(harness.api.shouldPauseForLowPower(), false);
+    assert.strictEqual(powerWarnings(harness).length, 1);
+  });
+
+  it("counts charging=true as on AC and anything else as not", async () => {
+    const { battery, harness } = await createSleepingClawd({ charging: true });
+    assert.strictEqual(harness.api.powerSourceOnAc, true);
+    battery.setCharging(false);
+    assert.strictEqual(harness.api.powerSourceOnAc, false);
+    battery.setCharging(undefined);
+    assert.strictEqual(harness.api.powerSourceOnAc, null);
+    assert.strictEqual(harness.api.shouldPauseForLowPower(), true);
+  });
+
+  it("plugging in resumes at once and cancels the pending pause", async () => {
+    const { battery, harness, svg } = await createSleepingClawd({ charging: false });
+    const grace = graceTimers(harness)[0];
+    assert.ok(grace, "on battery, deep sleep waits out the grace period");
+
+    battery.setCharging(true);
+    assert.strictEqual(grace.cleared, true, "the old pause timer must be cancelled");
+    assert.strictEqual(graceTimers(harness).length, 0);
+    assert.strictEqual(harness.api.lowPowerSvgPaused, false);
+
+    // Already paused (grace elapsed) before the charger goes in.
+    battery.setCharging(false);
+    fireGrace(harness);
+    assert.strictEqual(harness.api.lowPowerSvgPaused, true);
+    const unpausesBefore = svg.root.unpauseCalls;
+    battery.setCharging(true);
+    assert.strictEqual(harness.api.lowPowerSvgPaused, false);
+    assert.strictEqual(svg.svgDoc.getElementById("clawd-low-power-pause-svg"), null);
+    assert.ok(svg.root.unpauseCalls > unpausesBefore);
+    assert.strictEqual(graceTimers(harness).length, 0);
+  });
+
+  it("unplugging sends the current pose down the normal pause path", async () => {
+    const { battery, harness, svg } = await createSleepingClawd({ charging: true });
+    assert.strictEqual(graceTimers(harness).length, 0);
+    assert.strictEqual(harness.api.lowPowerSvgPaused, false);
+
+    battery.setCharging(false);
+    assert.strictEqual(harness.api.lowPowerSvgPaused, false, "unplugging waits out the grace period");
+    fireGrace(harness);
+    assert.strictEqual(harness.api.lowPowerSvgPaused, true);
+    assert.ok(svg.svgDoc.getElementById("clawd-low-power-pause-svg"));
+    assert.deepStrictEqual(
+      harness.electronCalls.filter((call) => call.name === "setLowPowerIdlePaused").map((call) => call.args[0]),
+      [true]
+    );
+  });
+
+  it("turning the switch off on AC pauses deep sleep again", async () => {
+    const { harness } = await createSleepingClawd({ charging: true });
+    assert.strictEqual(harness.api.lowPowerSvgPaused, false);
+
+    harness.electronHandlers.onDeepSleepAnimationOnAcChange(false);
+    fireGrace(harness);
+    assert.strictEqual(harness.api.lowPowerSvgPaused, true);
+  });
+
+  it("only applies to collapsing and sleeping", async () => {
+    const { harness } = await createSleepingClawd({ charging: true });
+    assert.strictEqual(harness.api.shouldPauseAnimationsForState("collapsing"), false);
+    assert.strictEqual(harness.api.shouldPauseAnimationsForState("sleeping"), false);
+    assert.strictEqual(harness.api.shouldPauseAnimationsForState("mini-sleep"), false);
+    harness.api.setLowPowerIdleMode(true);
+    for (const state of ["idle", "mini-idle", "dozing"]) {
+      assert.strictEqual(harness.api.shouldPauseAnimationsForState(state), true, state);
+    }
+  });
+
+  it("keeps deep sleep paused while the pet is hidden", async () => {
+    const { battery, harness } = await createSleepingClawd({ charging: true });
+    harness.electronHandlers.onPetHiddenChange(true);
+    fireGrace(harness);
+    assert.strictEqual(harness.api.lowPowerSvgPaused, true);
+
+    // Power changes while hidden do not let it play.
+    battery.setCharging(false);
+    battery.setCharging(true);
+    assert.strictEqual(harness.api.shouldPauseForLowPower(), true);
+
+    harness.electronHandlers.onPetHiddenChange(false);
+    assert.strictEqual(harness.api.lowPowerSvgPaused, false);
+    assert.strictEqual(graceTimers(harness).length, 0);
+  });
+
+  it("showing the pet again uses the latest power reading", async () => {
+    const { battery, harness } = await createSleepingClawd({ charging: true });
+    harness.electronHandlers.onPetHiddenChange(true);
+    fireGrace(harness);
+    // The charger went out while hidden and no event has arrived yet.
+    battery.charging = false;
+    harness.electronHandlers.onPetHiddenChange(false);
+    assert.strictEqual(harness.api.powerSourceOnAc, false);
+    assert.strictEqual(harness.api.lowPowerSvgPaused, true);
+  });
+
+  it("swaps Cloudling's static sleep image in both directions through main", async () => {
+    const { battery, harness } = await createSleepingCloudling({ charging: false });
+    assert.strictEqual(harness.api.clawdEl.tagName, "IMG");
+    assert.strictEqual(harness.api.currentDisplayedSvg, CLOUDLING_STATIC);
+    assert.deepStrictEqual(refreshRequests(harness), []);
+
+    battery.setCharging(true);
+    assert.deepStrictEqual(refreshRequests(harness), [{ state: "sleeping", file: CLOUDLING_SVG }]);
+    assert.strictEqual(harness.api.currentDisplayedSvg, CLOUDLING_STATIC, "the renderer waits for main");
+
+    harness.electronHandlers.onStateChange(cloudlingRequest(2));
+    assert.strictEqual(harness.api.pendingNext.tagName, "OBJECT");
+    harness.api.pendingNext.listeners.get("load")();
+    assert.strictEqual(harness.api.clawdEl.tagName, "OBJECT");
+    assert.strictEqual(harness.api.currentDisplayedSvg, CLOUDLING_SVG);
+    assert.strictEqual(lastSettlement(harness).visualGeneration, 2);
+    assert.strictEqual(lastSettlement(harness).actualFile, CLOUDLING_SVG);
+
+    // A repeated event with no change asks for nothing.
+    battery.setCharging(true);
+    assert.strictEqual(refreshRequests(harness).length, 1);
+
+    battery.setCharging(false);
+    assert.deepStrictEqual(refreshRequests(harness)[1], { state: "sleeping", file: CLOUDLING_SVG });
+    harness.electronHandlers.onStateChange(cloudlingRequest(3));
+    assert.strictEqual(harness.api.pendingNext.tagName, "IMG");
+    harness.api.pendingNext.listeners.get("load")();
+    assert.strictEqual(harness.api.currentDisplayedSvg, CLOUDLING_STATIC);
+    assert.strictEqual(lastSettlement(harness).visualGeneration, 3);
+    assert.strictEqual(lastSettlement(harness).actualFile, CLOUDLING_STATIC);
+    assert.strictEqual(lastSettlement(harness).channel, "img");
+  });
+
+  it("does not ask for a swap the pending load already covers", async () => {
+    const { battery, harness } = await createSleepingCloudling({ charging: false });
+    battery.setCharging(true);
+    assert.strictEqual(refreshRequests(harness).length, 1);
+    harness.electronHandlers.onStateChange(cloudlingRequest(2));
+    assert.strictEqual(harness.api.pendingSvgFile, CLOUDLING_SVG);
+
+    // The charger goes out before the SVG loads: the static image is wanted
+    // and nothing pending shows it, so main is asked again.
+    battery.setCharging(false);
+    assert.strictEqual(refreshRequests(harness).length, 2);
+
+    // Back on AC while the SVG is still loading: it is the wanted asset, so
+    // main is not asked a third time.
+    battery.setCharging(true);
+    assert.strictEqual(refreshRequests(harness).length, 2);
+  });
+
+  it("puts Cloudling's static image back while the pet is hidden", async () => {
+    const { harness } = await createSleepingCloudling({ charging: true });
+    assert.strictEqual(harness.api.currentDisplayedSvg, CLOUDLING_SVG);
+
+    harness.electronHandlers.onPetHiddenChange(true);
+    assert.strictEqual(refreshRequests(harness).length, 1);
+    harness.electronHandlers.onStateChange(cloudlingRequest(2));
+    harness.api.pendingNext.listeners.get("load")();
+    assert.strictEqual(harness.api.currentDisplayedSvg, CLOUDLING_STATIC);
+
+    harness.electronHandlers.onPetHiddenChange(false);
+    assert.strictEqual(refreshRequests(harness).length, 2);
+    harness.electronHandlers.onStateChange(cloudlingRequest(3));
+    harness.api.pendingNext.listeners.get("load")();
+    assert.strictEqual(harness.api.currentDisplayedSvg, CLOUDLING_SVG);
+  });
+
+  it("does not interrupt a reaction; the state re-sent after it picks the asset", async () => {
+    const { battery, harness } = await createSleepingCloudling({ charging: false });
+    harness.electronHandlers.onPlayClickReaction("cloudling-poke.svg", 1000);
+    assert.strictEqual(harness.api.isReacting, true);
+
+    battery.setCharging(true);
+    assert.deepStrictEqual(refreshRequests(harness), []);
+    assert.strictEqual(harness.api.isReacting, true);
+
+    const reactionTimer = harness.activeTimers().find((timer) => timer.ms === 1000);
+    reactionTimer.cleared = true;
+    reactionTimer.callback();
+    assert.strictEqual(harness.api.isReacting, false);
+    assert.ok(harness.electronCalls.some((call) => call.name === "resumeFromReaction"));
+
+    // main answers resume-from-reaction with the current state.
+    harness.electronHandlers.onStateChange(cloudlingRequest(2));
+    assert.strictEqual(harness.api.pendingNext.tagName, "OBJECT");
+    assert.strictEqual(harness.api.pendingSvgFile, CLOUDLING_SVG);
+    assert.deepStrictEqual(refreshRequests(harness), []);
+  });
+
+  it("does not interrupt a settings preview of the deep-sleep asset itself", async () => {
+    const { battery, harness } = await createSleepingCloudling({ charging: true });
+    harness.electronHandlers.onPlayClickReaction(CLOUDLING_SVG, 1000, { settingsPreview: true });
+    assert.strictEqual(harness.api.isReacting, true);
+
+    battery.setCharging(false);
+    assert.deepStrictEqual(refreshRequests(harness), []);
+    assert.strictEqual(harness.api.isReacting, true);
+  });
+
+  it("does not interrupt a drag that shows the deep-sleep asset", async () => {
+    const { battery, harness } = await createSleepingCloudling({ charging: true, dragSvg: CLOUDLING_SVG });
+    harness.electronHandlers.onStartDragReaction("left");
+    assert.strictEqual(harness.api.isDragReacting, true);
+
+    battery.setCharging(false);
+    assert.deepStrictEqual(refreshRequests(harness), []);
+    assert.strictEqual(harness.api.isDragReacting, true);
+  });
+
+  it("re-reads on wake when the cache is already fresh", async () => {
+    for (const [before, after] of [[false, true], [true, false]]) {
+      const { battery, harness } = await createSleepingClawd({ charging: before });
+      if (!before) fireGrace(harness);
+      // The charger changed while the system slept; Blink updated its cache
+      // but the event has not been delivered.
+      battery.charging = after;
+      harness.electronHandlers.onSystemWake({ id: `wake-fresh-${after}`, trigger: "resume", attempt: 0 });
+
+      assert.strictEqual(harness.api.powerSourceOnAc, after);
+      assert.strictEqual(harness.api.lowPowerSvgPaused, false, "wake always resumes first");
+      assert.strictEqual(graceTimers(harness).length, after ? 0 : 1);
+    }
+  });
+
+  it("re-reads on wake without waiting, then follows the late event", async () => {
+    for (const [before, after] of [[false, true], [true, false]]) {
+      const { battery, harness } = await createSleepingClawd({ charging: before });
+      if (!before) fireGrace(harness);
+      harness.electronHandlers.onSystemWake({ id: `wake-stale-${after}`, trigger: "resume", attempt: 0 });
+      // Still the pre-sleep value: the wake path used it and did not block.
+      assert.strictEqual(harness.api.powerSourceOnAc, before);
+      assert.strictEqual(graceTimers(harness).length, before ? 0 : 1);
+
+      battery.setCharging(after);
+      assert.strictEqual(harness.api.powerSourceOnAc, after);
+      assert.strictEqual(graceTimers(harness).length, after ? 0 : 1);
+      if (!after) {
+        fireGrace(harness);
+        assert.strictEqual(harness.api.lowPowerSvgPaused, true);
+      } else {
+        assert.strictEqual(harness.api.lowPowerSvgPaused, false);
+      }
+    }
+  });
+
+  it("subscribes again after a renderer reload", async () => {
+    const battery = createFakeBattery(true);
+    const first = createRendererHarness({ navigator: createBatteryNavigator(battery) });
+    first.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+    await flushMicrotasks();
+    assert.strictEqual(battery.listeners.length, 1);
+
+    // A reloaded page starts from scratch: no reading, so deep sleep pauses.
+    const nav = createBatteryNavigator(battery);
+    const reloaded = createRendererHarness({ navigator: nav });
+    attachFakeSvgDocument(reloaded.clawd);
+    reloaded.api.setCurrentState("sleeping");
+    reloaded.api.scheduleLowPowerIdlePause();
+    assert.strictEqual(nav.calls, 0);
+    assert.strictEqual(graceTimers(reloaded).length, 1);
+
+    // syncRendererStateAfterLoad re-sends the switch.
+    reloaded.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+    await flushMicrotasks();
+    assert.strictEqual(nav.calls, 1);
+    assert.strictEqual(battery.listeners.length, 2);
+    assert.strictEqual(graceTimers(reloaded).length, 0);
+    assert.strictEqual(reloaded.api.lowPowerSvgPaused, false);
+
+    const main = readNormalized(MAIN);
+    const sync = matchSource(main, /function syncRendererStateAfterLoad\([\s\S]*?\n}\n/);
+    assert.match(sync[0], /sendToRenderer\("deep-sleep-animation-on-ac-change", _settingsController\.get\("deepSleepAnimationOnAc"\) === true\)/);
+  });
+
+  it("preload forwards the switch and sends a sanitized refresh request", () => {
+    const harness = loadPreloadWithElectron();
+    try {
+      const seen = [];
+      harness.electronAPI.onDeepSleepAnimationOnAcChange((enabled) => seen.push(enabled));
+      harness.emitFromMain("deep-sleep-animation-on-ac-change", true);
+      harness.emitFromMain("deep-sleep-animation-on-ac-change", false);
+      assert.deepStrictEqual(seen, [true, false]);
+
+      harness.electronAPI.requestLowPowerVisualRefresh({ state: "sleeping", file: CLOUDLING_SVG, extra: 1 });
+      harness.electronAPI.requestLowPowerVisualRefresh(null);
+      assert.deepStrictEqual(
+        harness.sentToMain.filter((entry) => entry.channel === "low-power-visual-refresh").map((entry) => entry.args),
+        [[{ state: "sleeping", file: CLOUDLING_SVG }], [{ state: null, file: null }]]
+      );
+    } finally {
+      harness.restore();
+    }
+  });
+});
+
 describe("renderer object-channel selection", () => {
   it("uses OBJECT for Clawd's sleep and thinking SVGs when the theme lists them", () => {
     for (const [state, file] of [
@@ -3591,6 +4216,673 @@ describe("renderer pet accessory wardrobe", () => {
     };
   }
 
+  describe("juggling balls in front of the hat", () => {
+    const jugglingFile = "clawd-working-juggling.svg";
+    const miniFile = "clawd-mini.svg";
+    const pose = ["matrix(1, 0, 0, 1, 4, 8)", "none", "matrix(1, 0, 0, 1, 7, 3)"];
+    const nextPose = ["matrix(1, 0, 0, 1, 9, 2)", pose[1], "matrix(1, 0, 0, 1, 3, 6)"];
+    const stepMs = 1000 / 24;
+    const loadTimeoutMs = 3000;
+
+    class JugglingAnimation {
+      constructor(startTime = 0) {
+        this.startTime = startTime;
+        this.currentTime = 0;
+        this.playState = "running";
+        this.playbackRate = 1;
+        this.timingUpdates = [];
+        this.effect = {
+          getComputedTiming: () => ({ duration: 1200, delay: 0, iterations: Infinity }),
+          updateTiming: (timing) => this.timingUpdates.push(timing),
+        };
+      }
+    }
+
+    function jugglingHarness({ follow = false, sampled = false, ...overrides } = {}) {
+      const descriptor = { staticFrame: { cx: 50, baseY: 40, width: 20 } };
+      if (follow) {
+        descriptor.followTarget = { id: "anchor", frame: { cx: 8, baseY: 6, width: 4 } };
+      }
+      const themeConfig = accessoryConfig({
+        idleFollowSvg: "current.svg",
+        accessoryAttachments: { default: descriptor, files: { [jugglingFile]: descriptor, [miniFile]: descriptor } },
+        rendering: {
+          objectChannelFiles: [jugglingFile],
+          discreteSampling: sampled ? { [jugglingFile]: 24 } : {},
+        },
+        ...overrides,
+      });
+      const harness = createRendererHarness({ themeConfig });
+      harness.accessory.onload();
+      return harness;
+    }
+
+    function attachPackets(object, transforms = pose, animation = null) {
+      const { svgDoc, elements, root } = attachFakeSvgDocument(object, {
+        animations: animation ? [animation] : null,
+      });
+      svgDoc.URL = new URL(object.data, RENDERER_BASE_URL).href;
+      if (animation) object.contentWindow.CSSAnimation = JugglingAnimation;
+      root.setAttribute("viewBox", "-15 -25 45 45");
+      elements.set("anchor", { getCTM: () => ({ a: 2, b: 0, c: 0, d: 2, e: 10, f: 12 }) });
+      let reads = 0;
+      const writes = [];
+      const packets = transforms.map((transform) => {
+        const packet = new FakeElement("g");
+        Object.defineProperty(packet.style, "transform", { get() { reads++; return transform; } });
+        const setAttribute = packet.setAttribute.bind(packet);
+        packet.setAttribute = (name, value) => {
+          writes.push({ value, visibility: object.style.visibility });
+          setAttribute(name, value);
+        };
+        return packet;
+      });
+      svgDoc.querySelectorAll = (selector) => {
+        assert.strictEqual(selector, ".packet");
+        return packets;
+      };
+      return { packets, writes, reads: () => reads };
+    }
+
+    function commitJuggling(harness, { transforms = pose, animation = null } = {}) {
+      harness.api.swapToFile(jugglingFile, "working", true);
+      const media = harness.api.pendingNext;
+      const source = transforms ? attachPackets(media, transforms, animation) : null;
+      media.listeners.get("load")();
+      assert.strictEqual(harness.api.clawdEl, media);
+      return { media, source };
+    }
+
+    function loadCopy(harness) {
+      const copy = attachPackets(harness.balls);
+      harness.balls.onload();
+      return copy;
+    }
+
+    function frontCallbacks(harness) {
+      const handles = harness.api.jugglingFrontCallbacks;
+      return harness.activeTimers().filter((timer) => handles.includes(timer));
+    }
+
+    function runFrontCallback(harness, { raf = true } = {}) {
+      const callbacks = frontCallbacks(harness);
+      assert.strictEqual(callbacks.length, 1, "expected exactly one pending callback for the balls");
+      const [callback] = callbacks;
+      assert.strictEqual(!!callback.raf, raf);
+      callback.cleared = true;
+      callback.callback();
+    }
+
+    function assertFirstPose(harness, copy, transforms = pose) {
+      assert.strictEqual(harness.balls.style.visibility, "visible");
+      assert.deepStrictEqual(copy.writes, transforms.map((value) => ({
+        value: value === "none" ? "" : value,
+        visibility: "hidden",
+      })));
+    }
+
+    function assertUnmounted(harness) {
+      assert.strictEqual(harness.ballsLayer.style.display, "none");
+      assert.strictEqual(harness.balls.data, "");
+      assert.deepStrictEqual(frontCallbacks(harness), []);
+    }
+
+    it("PR #1424 follow-up: mounts for the committed built-in juggling URL", () => {
+      const harness = jugglingHarness();
+      commitJuggling(harness);
+      assert.strictEqual(harness.api.currentDisplayedAssetUrl, `../assets/svg/${jugglingFile}`);
+      assert.match(harness.balls.data, /^\.\.\/assets\/juggling\/clawd-juggling-front\.svg\?/);
+      assert.strictEqual(harness.ballsLayer.style.display, "block");
+    });
+
+    it("PR #1424 follow-up: ignores an external asset with the same file name and packets", () => {
+      const harness = jugglingHarness({ assetsPath: "file:///external/theme" });
+      commitJuggling(harness);
+      assert.strictEqual(harness.accessory.style.visibility, "visible");
+      assertUnmounted(harness);
+      assert.deepStrictEqual(harness.ballsDataWrites, []);
+    });
+
+    it("PR #1424 follow-up: follows the new commit while a previous juggling object fades", () => {
+      const harness = jugglingHarness({ transitions: { [jugglingFile]: { out: 300 } } });
+      const previous = commitJuggling(harness);
+      loadCopy(harness);
+      runFrontCallback(harness);
+      const previousReads = previous.source.reads();
+      const current = commitJuggling(harness, { transforms: nextPose });
+      assert.deepStrictEqual(harness.mediaLayer.children, [previous.media, current.media]);
+      assert.strictEqual(previous.media.style.opacity, "0");
+      const copy = loadCopy(harness);
+      runFrontCallback(harness);
+      assertFirstPose(harness, copy, nextPose);
+      assert.strictEqual(previous.source.reads(), previousReads);
+    });
+
+    it("PR #1424 follow-up: ignores a pending juggling object while the committed image is visible", () => {
+      const harness = jugglingHarness();
+      harness.api.swapToFile("static.svg", "working", false);
+      harness.api.pendingNext.listeners.get("load")();
+      harness.api.swapToFile(jugglingFile, "working", true);
+      attachPackets(harness.api.pendingNext);
+      harness.api.refreshAccessoryLayout();
+      assert.strictEqual(harness.api.clawdEl.tagName, "IMG");
+      assertUnmounted(harness);
+      assert.deepStrictEqual(harness.ballsDataWrites, []);
+    });
+
+    it("PR #1424 follow-up: does not mount when the juggling object falls back to an image", () => {
+      const harness = jugglingHarness();
+      harness.electronHandlers.onStateChange("juggling", jugglingFile);
+      const object = harness.api.pendingNext;
+      assert.strictEqual(object.tagName, "OBJECT");
+      object.listeners.get("error")();
+      const image = harness.api.pendingNext;
+      assert.strictEqual(image.tagName, "IMG");
+      image.listeners.get("load")();
+
+      assert.strictEqual(harness.api.clawdEl, image);
+      assert.strictEqual(harness.api.currentDisplayedAssetUrl, `../assets/svg/${jugglingFile}`);
+      assert.strictEqual(harness.accessory.style.visibility, "visible");
+      assertUnmounted(harness);
+      assert.deepStrictEqual(harness.ballsDataWrites, []);
+    });
+
+    it("PR #1424 follow-up: rebinds on the next tick when a new object commits without a layout refresh", () => {
+      const harness = jugglingHarness();
+      const previous = commitJuggling(harness);
+      const previousCopy = loadCopy(harness);
+      runFrontCallback(harness);
+      assertFirstPose(harness, previousCopy);
+      const previousReads = previous.source.reads();
+      const previousData = harness.balls.data;
+      const [queued] = frontCallbacks(harness);
+
+      const current = harness.api.withoutAccessoryLayoutRefresh(() => (
+        commitJuggling(harness, { transforms: nextPose })
+      ));
+      assert.deepStrictEqual(frontCallbacks(harness), [queued]);
+      assert.strictEqual(harness.balls.data, previousData);
+
+      runFrontCallback(harness);
+      assert.notStrictEqual(harness.balls.data, previousData);
+      assert.strictEqual(harness.balls.style.visibility, "hidden");
+      assert.strictEqual(previous.source.reads(), previousReads);
+      assert.strictEqual(current.source.reads(), 0);
+      assert.strictEqual(previousCopy.writes.length, 3);
+
+      const copy = loadCopy(harness);
+      runFrontCallback(harness);
+      assertFirstPose(harness, copy, nextPose);
+    });
+
+    it("PR #1424 follow-up: unmounts on mini entry and remounts when juggling returns", () => {
+      for (const detachBeforeMiniCommit of [false, true]) {
+        const harness = jugglingHarness({ eyeTrackingStates: ["mini-idle"] });
+        const { media, source } = commitJuggling(harness);
+        loadCopy(harness);
+        runFrontCallback(harness);
+        const [queued] = frontCallbacks(harness);
+
+        harness.electronHandlers.onMiniModeChange(true, "left");
+        harness.electronHandlers.onStateChange("mini-idle", miniFile);
+        const mini = harness.api.pendingNext;
+        assert.strictEqual(mini.tagName, "OBJECT");
+        // A detached source can still be the last commit while mini loads.
+        if (detachBeforeMiniCommit) {
+          media.remove();
+          const reads = source.reads();
+          assert.strictEqual(harness.api.clawdEl, media);
+          runFrontCallback(harness);
+          assert.strictEqual(source.reads(), reads);
+          assertUnmounted(harness);
+        }
+        const beforeMiniCommit = new Set(harness.activeTimers());
+        mini.listeners.get("load")();
+        assert.strictEqual(harness.api.clawdEl, mini);
+        assert.strictEqual(queued.cleared, true);
+        assert.ok(harness.activeTimers().some((timer) => (
+          !beforeMiniCommit.has(timer) && !timer.raf && timer.ms === 16
+        )), "the mini eye-attachment retry is still queued");
+        assertUnmounted(harness);
+
+        harness.electronHandlers.onMiniModeChange(false);
+        harness.electronHandlers.onStateChange("juggling", jugglingFile);
+        const next = harness.api.pendingNext;
+        attachPackets(next, nextPose);
+        next.listeners.get("load")();
+        assert.strictEqual(harness.api.clawdEl, next);
+        const copy = loadCopy(harness);
+        runFrontCallback(harness);
+        assertFirstPose(harness, copy, nextPose);
+      }
+    });
+
+    it("PR #1424 follow-up: waits for the source document after the object commits", () => {
+      const harness = jugglingHarness();
+      const { media } = commitJuggling(harness, { transforms: null });
+      const copy = loadCopy(harness);
+      runFrontCallback(harness);
+      assert.strictEqual(harness.balls.style.visibility, "hidden");
+      assert.deepStrictEqual(copy.writes, []);
+      attachPackets(media);
+      runFrontCallback(harness);
+      assertFirstPose(harness, copy);
+    });
+
+    it("PR #1424 follow-up: waits for the copy's load event before revealing all three balls", () => {
+      for (const loadFirst of [false, true]) {
+        const harness = jugglingHarness();
+        const { source } = commitJuggling(harness);
+        assert.strictEqual(harness.balls.style.visibility, "hidden");
+        const earlyCopy = loadFirst ? null : attachPackets(harness.balls);
+        if (loadFirst) harness.balls.onload();
+        runFrontCallback(harness);
+        assert.strictEqual(harness.balls.style.visibility, "hidden");
+        assert.strictEqual(source.reads(), 0);
+        const copy = earlyCopy || attachPackets(harness.balls);
+        assert.deepStrictEqual(copy.writes, []);
+        if (!loadFirst) harness.balls.onload();
+        runFrontCallback(harness);
+        assertFirstPose(harness, copy);
+      }
+    });
+
+    it("PR #1424 follow-up: keeps an incomplete copy hidden until a complete document loads", () => {
+      const harness = jugglingHarness();
+      const { source } = commitJuggling(harness);
+      const partial = attachPackets(harness.balls, pose.slice(0, 2));
+      harness.balls.onload();
+      runFrontCallback(harness);
+      assert.strictEqual(harness.balls.style.visibility, "hidden");
+      assert.strictEqual(source.reads(), 0);
+      assert.deepStrictEqual(partial.writes, []);
+      const copy = loadCopy(harness);
+      runFrontCallback(harness);
+      assertFirstPose(harness, copy);
+    });
+
+    it("PR #1424 follow-up: waits for the current copy document after a rebind load event", () => {
+      const harness = jugglingHarness();
+      commitJuggling(harness);
+      const previousCopy = loadCopy(harness);
+      runFrontCallback(harness);
+      assertFirstPose(harness, previousCopy);
+      const previousDocument = harness.balls.contentDocument;
+      const previousData = harness.balls.data;
+
+      const { source } = commitJuggling(harness, { transforms: nextPose });
+      assert.notStrictEqual(harness.balls.data, previousData);
+      assert.strictEqual(harness.balls.contentDocument, previousDocument);
+      harness.balls.onload();
+      runFrontCallback(harness);
+      assert.strictEqual(harness.balls.style.visibility, "hidden");
+      assert.strictEqual(previousCopy.writes.length, 3);
+      assert.strictEqual(source.reads(), 0);
+
+      const copy = attachPackets(harness.balls);
+      runFrontCallback(harness);
+      assertFirstPose(harness, copy, nextPose);
+    });
+
+    it("PR #1424 follow-up: hides the old pose when the same media object gets a fresh document", () => {
+      const harness = jugglingHarness();
+      const { media } = commitJuggling(harness);
+      const copy = loadCopy(harness);
+      runFrontCallback(harness);
+      assertFirstPose(harness, copy);
+      copy.writes.length = 0;
+      attachPackets(media, nextPose);
+      runFrontCallback(harness);
+      assertFirstPose(harness, copy, nextPose);
+    });
+
+    function assertFailedBindingIsRetired(harness) {
+      assertUnmounted(harness);
+      const writes = harness.ballsDataWrites.slice();
+      harness.api.refreshAccessoryLayout();
+      assertUnmounted(harness);
+      assert.deepStrictEqual(harness.ballsDataWrites, writes);
+      commitJuggling(harness);
+      assert.strictEqual(harness.ballsDataWrites.length, writes.length + 1);
+      const copy = loadCopy(harness);
+      runFrontCallback(harness);
+      assertFirstPose(harness, copy);
+    }
+
+    it("PR #1424 follow-up: retires a failed copy load until another object commits", () => {
+      const harness = jugglingHarness();
+      commitJuggling(harness);
+      harness.balls.onerror();
+      assertFailedBindingIsRetired(harness);
+    });
+
+    it("PR #1424 follow-up: times out a copy that never emits load or error", () => {
+      const harness = jugglingHarness();
+      commitJuggling(harness);
+      runFrontCallback(harness);
+      harness.advanceTime(loadTimeoutMs - 1);
+      runFrontCallback(harness);
+      assert.strictEqual(harness.ballsLayer.style.display, "block");
+      assert.strictEqual(harness.balls.style.visibility, "hidden");
+      harness.advanceTime(1);
+      runFrontCallback(harness);
+      assertFailedBindingIsRetired(harness);
+    });
+
+    it("PR #1424 follow-up: keeps the load deadline through a pause and tries copying on resume", () => {
+      for (const loadWhilePaused of [false, true]) {
+        const harness = jugglingHarness();
+        commitJuggling(harness);
+        runFrontCallback(harness);
+        harness.advanceTime(loadTimeoutMs - 1);
+        harness.electronHandlers.onPetHiddenChange(true);
+        assert.deepStrictEqual(frontCallbacks(harness), []);
+        harness.advanceTime(16);
+        const copy = loadWhilePaused ? loadCopy(harness) : null;
+
+        harness.electronHandlers.onPetHiddenChange(false);
+        runFrontCallback(harness);
+        if (copy) assertFirstPose(harness, copy);
+        else assertFailedBindingIsRetired(harness);
+      }
+    });
+
+    it("PR #1424 follow-up: renews the load budget only when the source document is replaced", () => {
+      for (const replaceSource of [false, true]) {
+        const harness = jugglingHarness();
+        const { media } = commitJuggling(harness);
+        const firstDocument = media.contentDocument;
+        runFrontCallback(harness);
+        harness.advanceTime(loadTimeoutMs - 1);
+        media.contentDocument = null;
+        runFrontCallback(harness);
+        harness.advanceTime(1);
+
+        if (replaceSource) {
+          attachPackets(media, nextPose);
+          runFrontCallback(harness);
+          assert.strictEqual(harness.ballsLayer.style.display, "block");
+          assert.strictEqual(harness.balls.style.visibility, "hidden");
+          const copy = loadCopy(harness);
+          runFrontCallback(harness);
+          assertFirstPose(harness, copy, nextPose);
+        } else {
+          media.contentDocument = firstDocument;
+          runFrontCallback(harness);
+          assertFailedBindingIsRetired(harness);
+        }
+      }
+    });
+
+    it("PR #1424 follow-up: disregards an obsolete copy load callback after rebinding", () => {
+      const harness = jugglingHarness();
+      commitJuggling(harness);
+      const obsoleteLoad = harness.balls.onload;
+      commitJuggling(harness, { transforms: nextPose });
+      const copy = attachPackets(harness.balls);
+      obsoleteLoad();
+      runFrontCallback(harness);
+      assert.strictEqual(harness.balls.style.visibility, "hidden");
+      assert.deepStrictEqual(copy.writes, []);
+      harness.balls.onload();
+      runFrontCallback(harness);
+      assertFirstPose(harness, copy, nextPose);
+    });
+
+    it("PR #1424 follow-up: moves from RAF to the committed document's sampling clock", () => {
+      const harness = jugglingHarness({ follow: true, sampled: true });
+      const animation = new JugglingAnimation(null);
+      commitJuggling(harness, { animation });
+      const copy = loadCopy(harness);
+      assert.match(animation.timingUpdates[0].easing, /^steps\(/);
+      runFrontCallback(harness);
+      assertFirstPose(harness, copy);
+      assert.strictEqual(frontCallbacks(harness)[0].raf, true);
+      animation.startTime = 0;
+      animation.currentTime = stepMs + 7;
+      runFrontCallback(harness);
+      const [timer] = frontCallbacks(harness);
+      assert.ok(!timer.raf);
+      assert.ok(Math.abs(timer.ms - (stepMs - animation.currentTime % stepMs)) < 0.001);
+      runFrontCallback(harness, { raf: false });
+      assert.strictEqual(frontCallbacks(harness)[0].raf, true);
+    });
+
+    it("PR #1424 follow-up: skips repeat transform writes and keeps one callback across layout refreshes", () => {
+      const harness = jugglingHarness({ follow: true, sampled: true });
+      commitJuggling(harness, { animation: new JugglingAnimation() });
+      const copy = loadCopy(harness);
+      const [initialRaf] = frontCallbacks(harness);
+      for (let i = 0; i < 2; i++) harness.api.refreshAccessoryLayout();
+      assert.deepStrictEqual(frontCallbacks(harness), [initialRaf]);
+      runFrontCallback(harness);
+      const [timer] = frontCallbacks(harness);
+      for (let i = 0; i < 2; i++) harness.api.refreshAccessoryLayout();
+      assert.deepStrictEqual(frontCallbacks(harness), [timer]);
+      runFrontCallback(harness, { raf: false });
+      runFrontCallback(harness);
+      assertFirstPose(harness, copy);
+    });
+
+    const pauseEntries = {
+      "pet hidden": (harness, hidden) => harness.electronHandlers.onPetHiddenChange(hidden),
+      "document hidden": (harness, hidden) => {
+        harness.context.document.hidden = hidden;
+        harness.documentListeners.get("visibilitychange")();
+      },
+      "low-power pause": (harness, paused) => {
+        harness.api.setCurrentState("sleeping");
+        harness.api.setLowPowerSvgPaused(paused);
+      },
+    };
+    for (const [reason, setPaused] of Object.entries(pauseEntries)) {
+      it(`PR #1424 follow-up: cancels a pending timer or RAF on ${reason} and resumes once`, () => {
+        for (const pendingRaf of [false, true]) {
+          const harness = jugglingHarness({ sampled: true });
+          const { source } = commitJuggling(harness, { animation: new JugglingAnimation() });
+          const copy = loadCopy(harness);
+          runFrontCallback(harness);
+          if (pendingRaf) runFrontCallback(harness, { raf: false });
+          const [cancelled] = frontCallbacks(harness);
+          assert.strictEqual(!!cancelled.raf, pendingRaf);
+          const reads = source.reads();
+          const dataWrites = harness.ballsDataWrites.slice();
+          setPaused(harness, true);
+          assert.strictEqual(cancelled.cleared, true);
+          assert.deepStrictEqual(frontCallbacks(harness), []);
+          cancelled.callback();
+          assert.deepStrictEqual(frontCallbacks(harness), []);
+          assert.strictEqual(source.reads(), reads);
+
+          setPaused(harness, false);
+          const [resumed] = frontCallbacks(harness);
+          cancelled.callback();
+          assert.deepStrictEqual(frontCallbacks(harness), [resumed]);
+          assert.deepStrictEqual(harness.ballsDataWrites, dataWrites);
+          runFrontCallback(harness);
+          assert.strictEqual(source.reads(), reads + 3);
+          assertFirstPose(harness, copy);
+        }
+      });
+    }
+
+    it("PR #1424 follow-up: keeps the binding on hidden resize and accepts a load while paused", () => {
+      const harness = jugglingHarness();
+      commitJuggling(harness);
+      const dataWrites = harness.ballsDataWrites.slice();
+      harness.electronHandlers.onPetHiddenChange(true);
+      harness.windowListeners.get("resize")();
+      assert.strictEqual(harness.ballsLayer.style.display, "block");
+      assert.deepStrictEqual(harness.ballsDataWrites, dataWrites);
+      const copy = loadCopy(harness);
+      assert.deepStrictEqual(frontCallbacks(harness), []);
+      assert.deepStrictEqual(copy.writes, []);
+      harness.electronHandlers.onPetHiddenChange(false);
+      runFrontCallback(harness);
+      assertFirstPose(harness, copy);
+      assert.deepStrictEqual(harness.ballsDataWrites, dataWrites);
+    });
+
+    it("PR #1424 follow-up: restarts a stopped copy on system wake without an object reload", () => {
+      const harness = jugglingHarness();
+      const { media } = commitJuggling(harness);
+      const copy = loadCopy(harness);
+      harness.context.document.hidden = true;
+      runFrontCallback(harness);
+      harness.context.document.hidden = false;
+      assert.strictEqual(harness.api.lowPowerSvgPaused, false);
+      assert.deepStrictEqual(frontCallbacks(harness), []);
+      harness.electronHandlers.onSystemWake({ id: "wake-with-juggling" });
+      assert.strictEqual(harness.api.clawdEl, media);
+      assert.strictEqual(harness.api.pendingNext, null);
+      runFrontCallback(harness);
+      assertFirstPose(harness, copy);
+    });
+
+    const removeHat = {
+      "taking off the hat": (harness) => harness.electronHandlers.onPetAccessoryChange({ id: "none" }),
+      "a theme config push": (harness) => harness.electronHandlers.onThemeConfig(accessoryConfig()),
+      "a follow tick discovering a hidden head slot": (harness) => {
+        const slot = harness.api.accessorySlots.head;
+        slot.attachments.files[jugglingFile] = { visibility: "hidden" };
+        assert.ok(slot.raf);
+        slot.raf.cleared = true;
+        slot.raf.callback();
+      },
+      "a head asset load error": (harness) => harness.accessory.onerror(),
+    };
+    for (const [reason, hideHead] of Object.entries(removeHat)) {
+      it(`PR #1424 follow-up: unloads the copy immediately on ${reason}`, () => {
+        const harness = jugglingHarness({ follow: true });
+        commitJuggling(harness);
+        loadCopy(harness);
+        runFrontCallback(harness);
+        const [queued] = frontCallbacks(harness);
+        hideHead(harness);
+        assert.strictEqual(queued.cleared, true);
+        assertUnmounted(harness);
+      });
+    }
+
+    for (const tag of ["OBJECT", "IMG"]) {
+      it(`PR #1424 follow-up: unloads when a different ${tag} visual commits`, () => {
+        const harness = jugglingHarness();
+        commitJuggling(harness);
+        loadCopy(harness);
+        runFrontCallback(harness);
+        const [queued] = frontCallbacks(harness);
+        harness.api.swapToFile("static.svg", "working", tag === "OBJECT");
+        assert.strictEqual(harness.ballsLayer.style.display, "block");
+        harness.api.pendingNext.listeners.get("load")();
+        assert.strictEqual(harness.api.clawdEl.tagName, tag);
+        assert.strictEqual(queued.cleared, true);
+        assertUnmounted(harness);
+      });
+    }
+
+    it("PR #1424 follow-up: applies and clears the same tint as the pet media", () => {
+      const tint = { id: "mono", filter: "grayscale(1)" };
+      const harness = jugglingHarness({ petTintPayload: tint });
+      const { media } = commitJuggling(harness);
+      assert.strictEqual(harness.balls.style.filter, tint.filter);
+      loadCopy(harness);
+      runFrontCallback(harness);
+      for (const payload of [{ id: "warm", filter: "sepia(1)" }, { id: "none", filter: "" }, tint]) {
+        harness.electronHandlers.onPetTintChange(payload);
+        assert.strictEqual(media.style.filter, payload.filter);
+        assert.strictEqual(harness.balls.style.filter, payload.filter);
+      }
+      harness.electronHandlers.onThemeConfig(accessoryConfig({ petTintSupported: false, petTintPayload: tint }));
+      assert.strictEqual(media.style.filter, "");
+      assert.strictEqual(harness.balls.style.filter, "");
+    });
+
+    it("PR #1424 follow-up: copies local CSS geometry without replacing filter or visibility", () => {
+      const tint = { id: "mono", filter: "grayscale(1)" };
+      const harness = jugglingHarness({ petTintPayload: tint });
+      const { media } = commitJuggling(harness);
+      const layout = {
+        left: "calc(-45.5% + 1.25px)", top: "auto", bottom: "calc(-5% + 2.75px)",
+        width: "189.25%", height: "123.5px",
+      };
+      Object.assign(media.style, layout);
+      media.getBoundingClientRect = () => ({ x: 104.75, y: -9.5, width: 200, height: 145 });
+      Object.defineProperty(harness.balls.style, "cssText", {
+        set() { assert.fail("geometry must not replace the copy's inline styles"); },
+      });
+      harness.electronHandlers.onPetHiddenChange(true);
+      harness.windowListeners.get("resize")();
+      assert.strictEqual(harness.balls.style.visibility, "hidden");
+      assert.strictEqual(harness.balls.style.filter, tint.filter);
+      for (const [key, value] of Object.entries(layout)) {
+        assert.strictEqual(harness.balls.style[key], value, key);
+      }
+      Object.defineProperty(harness.balls.style, "width", {
+        configurable: true,
+        get: () => layout.width,
+        set() { assert.fail("an unchanged width must not be rewritten"); },
+      });
+      harness.api.refreshAccessoryLayout();
+      Object.defineProperty(harness.balls.style, "width", { value: layout.width, writable: true });
+      harness.electronHandlers.onPetHiddenChange(false);
+      loadCopy(harness);
+      runFrontCallback(harness);
+      harness.electronHandlers.onViewportOffset(11);
+      assert.strictEqual(harness.balls.style.bottom, media.style.bottom);
+      assert.strictEqual(harness.balls.style.visibility, "visible");
+      assert.strictEqual(harness.balls.style.filter, tint.filter);
+    });
+
+    it("PR #1424 follow-up: stays hidden and queues no copy until inline media width is available", () => {
+      const harness = jugglingHarness();
+      harness.api.swapToFile(jugglingFile, "working", true);
+      const media = harness.api.pendingNext;
+      attachPackets(media);
+      media.style.width = "";
+      media.listeners.get("load")();
+      const copy = loadCopy(harness);
+      assert.strictEqual(harness.balls.style.visibility, "hidden");
+      assert.deepStrictEqual(frontCallbacks(harness), []);
+      assert.deepStrictEqual(copy.writes, []);
+      media.style.width = "190%";
+      harness.windowListeners.get("resize")();
+      runFrontCallback(harness);
+      assertFirstPose(harness, copy);
+    });
+
+    it("PR #1424 follow-up: syncs once per layout refresh, including when layout throws", () => {
+      const harness = jugglingHarness();
+      commitJuggling(harness);
+      const { document } = harness.context;
+      const getElementById = document.getElementById;
+      let syncs = 0;
+      document.getElementById = (id) => {
+        if (id === "pet-balls-layer") syncs++;
+        return getElementById(id);
+      };
+
+      const files = harness.api.accessorySlots.head.attachments.files;
+      const layoutError = new Error("head layout failed");
+      Object.defineProperty(files, jugglingFile, {
+        configurable: true,
+        get() { throw layoutError; },
+      });
+      for (const slot of [null, "head"]) {
+        syncs = 0;
+        assert.throws(() => harness.api.refreshAccessoryLayout(slot), (error) => error === layoutError);
+        assert.strictEqual(syncs, 1);
+      }
+
+      Object.defineProperty(files, jugglingFile, { value: { visibility: "hidden" } });
+      harness.api.refreshAccessoryLayout();
+      assertUnmounted(harness);
+      // After unmount, repeated hidden layouts should only sync in finally.
+      syncs = 0;
+      harness.api.refreshAccessoryLayout("head");
+      assert.strictEqual(syncs, 1);
+    });
+  });
+
   it("settles both independently loaded slots before revealing the first pet visual", () => {
     const harness = createRendererHarness({
       initialObjectData: "",
@@ -3617,6 +4909,78 @@ describe("renderer pet accessory wardrobe", () => {
     assert.strictEqual(harness.accessory.src, "../assets/accessories/cowboy-hat.svg");
     assert.strictEqual(harness.mouthAccessory.tagName, "OBJECT");
     assert.strictEqual(harness.mouthAccessory.data, "../assets/accessories/cigarette.svg");
+  });
+
+  it("paints the head accessory behind the pet only for a behindPet descriptor", () => {
+    const config = dualSlotConfig();
+    config.accessorySlots.head.attachments.files["reading.svg"] = {
+      staticFrame: { cx: 50, baseY: 40, width: 20 },
+      behindPet: true,
+    };
+    const harness = createRendererHarness({ initialObjectData: "", themeConfig: config });
+    harness.api.pendingNext.listeners.get("load")();
+    harness.accessory.onload();
+    harness.mouthAccessory.onload();
+    assert.strictEqual(harness.accessoryLayer.style.zIndex, "");
+
+    harness.api.swapToFile("reading.svg", "idle", false);
+    harness.api.pendingNext.listeners.get("load")();
+    assert.strictEqual(harness.accessory.style.visibility, "visible");
+    assert.strictEqual(harness.accessoryLayer.style.zIndex, "-1");
+
+    harness.api.swapToFile("first.svg", "idle", false);
+    harness.api.pendingNext.listeners.get("load")();
+    assert.strictEqual(harness.accessoryLayer.style.zIndex, "");
+  });
+
+  it("updates the head layer when switching or removing headwear during the reading idle", () => {
+    const config = dualSlotConfig();
+    const { head, mouth, themeId } = config.accessorySlots;
+    const cowboyHat = head.payload;
+    const westernHat = {
+      id: "western-cowboy-hat",
+      assetFile: "western-cowboy-hat.svg",
+      aspect: 17 / 5,
+      widthScale: 1.0625,
+      offsetY: -0.5,
+    };
+    const reading = head.attachments.files["first.svg"];
+    head.attachments.files["reading.svg"] = reading;
+    head.attachments.itemOverrides = {
+      [westernHat.id]: {
+        files: { "reading.svg": { ...reading, behindPet: true } },
+      },
+    };
+    head.payload = westernHat;
+
+    const harness = createRendererHarness({ initialObjectData: "", themeConfig: config });
+    harness.api.pendingNext.listeners.get("load")();
+    harness.accessory.onload();
+    harness.mouthAccessory.onload();
+    harness.api.swapToFile("reading.svg", "idle", false);
+    harness.api.pendingNext.listeners.get("load")();
+    assert.strictEqual(harness.accessoryLayer.style.zIndex, "-1");
+
+    let accessoryGeneration = config.accessorySlots.accessoryGeneration;
+    function selectHeadwear(payload) {
+      harness.electronHandlers.onPetAccessorySlotsChange({
+        themeId,
+        accessoryGeneration: ++accessoryGeneration,
+        payloads: { head: payload, mouth: mouth.payload },
+      });
+    }
+
+    selectHeadwear(cowboyHat);
+    harness.accessory.onload();
+    assert.strictEqual(harness.accessoryLayer.style.zIndex, "");
+
+    selectHeadwear(westernHat);
+    harness.accessory.onload();
+    assert.strictEqual(harness.accessoryLayer.style.zIndex, "-1");
+
+    selectHeadwear({ id: "none" });
+    assert.strictEqual(harness.accessoryLayer.style.zIndex, "", "removing the hat resets the layer");
+    assert.strictEqual(harness.api.currentDisplayedSvg, "reading.svg");
   });
 
   it("keeps a hot-selected mouth object mounted but invisible until its SVG loads", () => {
@@ -5746,6 +7110,131 @@ describe("preload theme config transport", () => {
     } finally {
       if (fallback) fallback.restore();
       if (loader) loader.restore();
+    }
+  });
+});
+
+describe("renderer gravity spin", () => {
+  // The body box center sits 3/4 across and halfway up the visible height.
+  const layout = {
+    contentBox: { x: 0, y: 0, width: 128, height: 128 },
+    centerX: 32,
+    baselineY: 128,
+    visibleHeightRatio: 0.5,
+    centerXRatio: 0.5,
+    baselineBottomRatio: 0.125,
+  };
+  const motionStageOf = (harness) => harness.context.document.getElementById("pet-motion-stage");
+
+  it("spins #pet-motion-stage around the theme's body center and clears it when upright", () => {
+    const harness = createRendererHarness({ themeConfig: { layout } });
+    const stage = motionStageOf(harness);
+
+    harness.electronHandlers.onGravityRotation(120);
+    assert.strictEqual(stage.style.rotate, "120deg");
+    // unit = 0.5 / 128: x = 0.5 + (64 - 32) * unit, y = 1 - 0.125 - (128 - 64) * unit.
+    assert.strictEqual(stage.style.transformOrigin, "62.5% calc(62.5% - 0px)");
+
+    harness.electronHandlers.onViewportOffset(20);
+    harness.electronHandlers.onGravityRotation(-45);
+    assert.strictEqual(stage.style.rotate, "-45deg");
+    assert.strictEqual(stage.style.transformOrigin, "62.5% calc(62.5% - 20px)", "follows the viewport offset");
+
+    harness.electronHandlers.onGravityRotation(0);
+    assert.strictEqual(stage.style.rotate, "");
+    assert.strictEqual(stage.style.transformOrigin, "");
+  });
+
+  it("keeps the pet upright under reduced motion and Do Not Disturb", () => {
+    const reduced = createRendererHarness({ themeConfig: { layout } });
+    reduced.context.window.matchMedia = (query) => ({
+      matches: query === "(prefers-reduced-motion: reduce)",
+      addEventListener() {},
+    });
+    reduced.electronHandlers.onGravityRotation(90);
+    assert.strictEqual(motionStageOf(reduced).style.rotate, "");
+
+    const dnd = createRendererHarness({ themeConfig: { layout } });
+    dnd.electronHandlers.onDndChange(true);
+    dnd.electronHandlers.onGravityRotation(90);
+    assert.strictEqual(motionStageOf(dnd).style.rotate, "");
+  });
+
+  it("preload's onGravityRotation turns a non-finite angle into upright at the bridge", () => {
+    const loader = loadPreloadWithElectron();
+    try {
+      const received = [];
+      loader.electronAPI.onGravityRotation((degrees) => received.push(degrees));
+      for (const value of [NaN, Infinity, undefined, "90", 37.5]) loader.emitFromMain("gravity-rotation", value);
+      assert.deepStrictEqual(received, [0, 0, 0, 0, 37.5]);
+    } finally {
+      loader.restore();
+    }
+  });
+
+  // Like Chromium, cancel() only queues the cancel event; the test fires it late.
+  function stubAnimate(stage) {
+    const animations = [];
+    stage.animate = (keyframes, timing) => {
+      const animation = { keyframes, timing, cancelled: false, cancel() { this.cancelled = true; } };
+      animations.push(animation);
+      return animation;
+    };
+    return animations;
+  }
+
+  it("a new drag ends the landing squash, so the next throw spins without it", () => {
+    const harness = createRendererHarness({ themeConfig: { layout } });
+    const stage = motionStageOf(harness);
+    const animations = stubAnimate(stage);
+
+    harness.electronHandlers.onGravityLanded(1);
+    assert.strictEqual(animations.length, 1);
+    assert.strictEqual(stage.style.transformOrigin, "50% 87.5%", "the squash pivots on the feet");
+
+    harness.electronHandlers.onGravitySquashEnd();
+    assert.strictEqual(animations[0].cancelled, true);
+    assert.strictEqual(stage.style.transformOrigin, "", "pivot cleared at once");
+
+    harness.electronHandlers.onGravityRotation(90);
+    assert.strictEqual(stage.style.transformOrigin, "62.5% calc(62.5% - 0px)");
+
+    // Caught mid-air before the old cancel event: upright, with no squash left
+    // holding the spin pivot.
+    harness.electronHandlers.onGravityRotation(0);
+    assert.strictEqual(stage.style.rotate, "");
+    assert.strictEqual(stage.style.transformOrigin, "");
+    animations[0].oncancel();
+    assert.strictEqual(stage.style.transformOrigin, "");
+
+    harness.electronHandlers.onGravitySquashEnd();
+    assert.strictEqual(animations.length, 1, "nothing running: no-op");
+  });
+
+  it("a squash end during a spin keeps the spin pivot, also when its cancel event comes", () => {
+    const harness = createRendererHarness({ themeConfig: { layout } });
+    const stage = motionStageOf(harness);
+    const animations = stubAnimate(stage);
+
+    harness.electronHandlers.onGravityLanded(1);
+    harness.electronHandlers.onGravityRotation(45);
+    harness.electronHandlers.onGravitySquashEnd();
+    assert.strictEqual(animations[0].cancelled, true);
+    assert.strictEqual(stage.style.rotate, "45deg");
+    assert.strictEqual(stage.style.transformOrigin, "62.5% calc(62.5% - 0px)");
+    animations[0].oncancel();
+    assert.strictEqual(stage.style.transformOrigin, "62.5% calc(62.5% - 0px)");
+  });
+
+  it("preload's onGravitySquashEnd relays gravity-squash-end with no payload", () => {
+    const loader = loadPreloadWithElectron();
+    try {
+      const received = [];
+      loader.electronAPI.onGravitySquashEnd((...args) => received.push(args));
+      loader.emitFromMain("gravity-squash-end", "ignored");
+      assert.deepStrictEqual(received, [[]]);
+    } finally {
+      loader.restore();
     }
   });
 });

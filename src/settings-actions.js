@@ -359,6 +359,7 @@ const updateRegistry = {
   telegramMigrationLastNotified: requireString("telegramMigrationLastNotified", { allowEmpty: true }),
   feishuApprovalMigrationLastNotified: requireString("feishuApprovalMigrationLastNotified", { allowEmpty: true }),
   lowPowerIdleMode: requireBoolean("lowPowerIdleMode"),
+  deepSleepAnimationOnAc: requireBoolean("deepSleepAnimationOnAc"),
   keepAwakeWhileWorking: requireBoolean("keepAwakeWhileWorking"),
   petTint(value) {
     if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -643,6 +644,7 @@ const updateRegistry = {
   allowEdgePinning: requireBoolean("allowEdgePinning"),
   disableMiniMode: requireBoolean("disableMiniMode"),
   eyeTrackingEnabled: requireBoolean("eyeTrackingEnabled"),
+  gravity: requireBoolean("gravity"),
   freeRoam(value, deps = {}) {
     const base = requireBoolean("freeRoam")(value);
     if (base.status !== "ok") return base;

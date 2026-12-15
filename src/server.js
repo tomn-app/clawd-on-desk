@@ -22,6 +22,7 @@ const {
 } = require("../hooks/server-config");
 const { processAlive } = require("../hooks/shared-process");
 const { handleDshFocusStream } = require("./dsh-focus-stream");
+const { ROUTE: KWIN_CURSOR_ROUTE } = require("./linux-kwin-cursor");
 const {
   B1A_AGENT_IDS,
   createServerWindowsProcessMetadataResolver,
@@ -314,7 +315,8 @@ const claudeHookOperations = createClaudeHookOperations({
 // Sources whose hooks-write also takes the (best-effort, single-slot) Claude
 // statusline. Keeping this list explicit — rather than "every register call" —
 // is what keeps periodic health/Doctor repair from ever touching statusline;
-// see AGENTS.md / the #657 plan §6.4 for the full source matrix.
+// see docs/project/agents/claude-code.md / the #657 plan §6.4 for the full
+// source matrix.
 const CLAUDE_STATUSLINE_REGISTER_SOURCES = new Set(["startup", "settings-agent-install", "settings-agent-enable"]);
 const CLAUDE_STATUSLINE_UNREGISTER_SOURCES = new Set(["settings-agent-uninstall", "cleanup"]);
 
@@ -1324,6 +1326,12 @@ function routeHttpRequest(req, res, remoteProfile = null) {
         recordWindowsProcessChainShadow: ctx.recordWindowsProcessChainShadow,
         remoteProfile,
       });
+    } else if (req.method === "POST" && req.url === KWIN_CURSOR_ROUTE && !remoteProfile
+      && typeof ctx.handleKwinCursorRequest === "function") {
+      // KDE Plasma Wayland eye follow (#1410): the KWin script posts the global
+      // cursor here. Local main server only; never a Remote SSH ingress.
+      if (rejectUnsafeLocalHookRequest(req, res, KWIN_CURSOR_ROUTE)) return;
+      ctx.handleKwinCursorRequest(req, res);
     } else {
       res.writeHead(404);
       res.end();

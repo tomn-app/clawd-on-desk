@@ -364,6 +364,9 @@ const SCHEMA = {
   // The hook sends only pass/fail, never the command or full test output.
   testReactionsEnabled: { type: "boolean", default: false },
   lowPowerIdleMode: { type: "boolean", default: false },
+  // #1449: let deep sleep (collapsing / sleeping) keep playing while on AC.
+  // Whether the machine is on AC is renderer runtime state, never stored here.
+  deepSleepAnimationOnAc: { type: "boolean", default: false },
   mobilePreviewEnabled: { type: "boolean", default: false },
   // Separate, explicit consent for the broader permission-summary disclosure.
   // Never infer this from the legacy session-only mobile preview opt-in.
@@ -386,6 +389,9 @@ const SCHEMA = {
   // #686: constrain roam movement to horizontal or vertical only (axis-aligned).
   // When enabled, each roam picks a random target that varies in only one axis.
   roamConstrainAxis: { type: "boolean", default: false },
+  // Gravity: a pet released in mid-air falls to the floor of its display, and
+  // Free roam moves sideways only while this is on (src/gravity.js).
+  gravity: { type: "boolean", default: false },
   // #1252: while no agent is active, occasionally play another animation from
   // the theme's state set (thinking / working / happy / sweeping / …) for a
   // few seconds. Off by default; purely cosmetic and never changes the

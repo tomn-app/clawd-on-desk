@@ -20,6 +20,8 @@ class FakeIpcMain {
   removeListener(channel, listener) {
     if (this.listeners.get(channel) === listener) this.listeners.delete(channel);
   }
+  handle(channel, handler) { this.listeners.set(channel, handler); }
+  removeHandler(channel) { this.listeners.delete(channel); }
 
   send(channel, ...args) {
     const listener = this.listeners.get(channel);
@@ -61,7 +63,7 @@ function createHarness(overrides = {}) {
     refreshIdleVisualAfterDrag: overrides.refreshIdleVisualAfterDrag,
     settleVisual: (event, payload) => calls.push(["settleVisual", event.sender, payload]),
     recoverVisiblePetAfterRendererLoad: (event) => calls.push(["recoverVisiblePetAfterRendererLoad", event.sender]),
-    setDragLocked: (value) => calls.push(["setDragLocked", value]),
+    setDragLocked: (value, delta) => calls.push(["setDragLocked", value, ...(delta ? [delta] : [])]),
     setMouseOverPet: (value) => calls.push(["setMouseOverPet", value]),
     cancelRoam: Object.prototype.hasOwnProperty.call(overrides, "cancelRoam")
       ? overrides.cancelRoam
@@ -73,6 +75,12 @@ function createHarness(overrides = {}) {
     setAccessoryMirror: overrides.setAccessoryMirror
       || ((value) => calls.push(["setAccessoryMirror", value])),
     syncImeEditingPetDodge: () => calls.push(["syncImeEditingPetDodge"]),
+    startGravityFall: overrides.startGravityFall,
+    beginGravityDrag: overrides.beginGravityDrag,
+    recordGravityDragSample: overrides.recordGravityDragSample,
+    endGravityPress: overrides.endGravityPress,
+    isGravityFalling: overrides.isGravityFalling,
+    setGravityFallEndHandler: overrides.setGravityFallEndHandler,
     isMiniMode: () => state.miniMode,
     checkMiniModeSnap: overrides.checkMiniModeSnap
       ? () => overrides.checkMiniModeSnap({ calls, state })
@@ -99,6 +107,8 @@ function createHarness(overrides = {}) {
     showDashboard: () => calls.push(["showDashboard"]),
     focusSession: (sessionId, options) => calls.push(["focusSession", sessionId, options]),
     setLowPowerIdlePaused: (value) => calls.push(["setLowPowerIdlePaused", value]),
+    refreshLowPowerVisual: () => calls.push(["refreshLowPowerVisual"]),
+    isReactionVisualActive: () => state.reactionVisualActive === true,
     revealSessionHud: () => calls.push(["revealSessionHud"]),
     statPath: async (p) => {
       calls.push(["statPath", p]);
@@ -153,6 +163,7 @@ test("pet interaction IPC registers owned channels and disposes them", () => {
     "exit-mini-mode",
     "focus-terminal",
     "low-power-idle-paused",
+    "low-power-visual-refresh",
     "pause-cursor-polling",
     "pet-drop-paths",
     "pet-interaction:reveal-session-hud",
@@ -221,6 +232,32 @@ test("pet interaction IPC delegates pet-interaction:reveal-session-hud to reveal
   ]);
 });
 
+test("low-power-visual-refresh re-sends the current deep-sleep state (#1449)", () => {
+  const { ipcMain, calls } = createHarness({
+    state: { currentState: "sleeping", currentSvg: "cloudling-sleeping.svg" },
+  });
+  ipcMain.send("low-power-visual-refresh", { state: "sleeping", file: "cloudling-sleeping.svg" });
+  assert.deepStrictEqual(calls, [["refreshLowPowerVisual"]]);
+});
+
+test("low-power-visual-refresh drops late or malformed requests and spares reactions (#1449)", () => {
+  const { ipcMain, calls, state } = createHarness({
+    state: { currentState: "sleeping", currentSvg: "cloudling-sleeping.svg" },
+  });
+  // The pet woke up (or the theme changed) before main saw the request.
+  ipcMain.send("low-power-visual-refresh", { state: "collapsing", file: "cloudling-sleeping.svg" });
+  ipcMain.send("low-power-visual-refresh", { state: "sleeping", file: "other-sleeping.svg" });
+  ipcMain.send("low-power-visual-refresh", null);
+  ipcMain.send("low-power-visual-refresh", { state: 1, file: "cloudling-sleeping.svg" });
+  // Re-rendering would cancel a click/drag reaction in progress.
+  state.reactionVisualActive = true;
+  ipcMain.send("low-power-visual-refresh", { state: "sleeping", file: "cloudling-sleeping.svg" });
+  state.reactionVisualActive = false;
+  state.miniTransitioning = true;
+  ipcMain.send("low-power-visual-refresh", { state: "sleeping", file: "cloudling-sleeping.svg" });
+  assert.deepStrictEqual(calls, []);
+});
+
 test("pet interaction IPC delegates menu, drag move, reaction pause, and renderer relays", () => {
   const { ipcMain, calls, state } = createHarness();
 
@@ -265,6 +302,26 @@ test("pet interaction IPC relays only supported drag directions", () => {
   ]);
 });
 
+test("a quick drop reaches the lock owner before the snapshot is cleared, without another throw sample", () => {
+  const h = createHarness({ recordGravityDragSample: () => assert.fail("unexpected sample") });
+  h.ipcMain.send("drag-lock", true);
+  h.calls.length = 0;
+  h.ipcMain.send("drag-lock", false, undefined, undefined, { x: -60, y: 14 });
+  assert.deepStrictEqual(h.calls.slice(0, 3), [
+    ["setDragLocked", false, { x: -60, y: 14 }],
+    ["clearDragSnapshot"],
+    ["syncHitWin"],
+  ]);
+});
+
+test("PR #1469 drag-lock forwards its fourth argument untouched as setDragLocked's release delta", () => {
+  const { ipcMain, calls } = createHarness();
+  const delta = { x: 70, y: -15 };
+  ipcMain.send("drag-lock", false, "mouse", 7, delta);
+  const unlock = calls.find((c) => c[0] === "setDragLocked" && c[1] === false);
+  assert.strictEqual(unlock[2], delta);
+});
+
 test("pet interaction IPC preserves drag lock lifecycle", () => {
   const { ipcMain, calls } = createHarness();
 
@@ -284,6 +341,129 @@ test("pet interaction IPC preserves drag lock lifecycle", () => {
     // is in flight — releasing the lock must re-run the sync.
     ["syncImeEditingPetDodge"],
   ]);
+});
+
+test("gravity: the press catches a falling pet and its release lets a clicked pet fall again", () => {
+  const harness = createHarness({
+    beginGravityDrag: () => harness.calls.push(["beginGravityDrag"]),
+    endGravityPress: () => harness.calls.push(["endGravityPress"]),
+  });
+  const { ipcMain, calls } = harness;
+
+  // A click: drag-lock(true) then drag-lock(false), with no drag-end.
+  ipcMain.send("drag-lock", true);
+  ipcMain.send("drag-lock", false);
+
+  const names = calls.map((c) => c[0]);
+  assert.deepStrictEqual(names.filter((n) => n.includes("Gravity")), ["beginGravityDrag", "endGravityPress"]);
+  // The release runs after the lock is down, so the new fall is not caught at once.
+  const unlock = calls.findIndex((c) => c[0] === "setDragLocked" && c[1] === false);
+  assert.ok(unlock >= 0 && names.indexOf("endGravityPress") > unlock);
+});
+
+test("gravity: every drag move records a throw sample after moving the window", () => {
+  const harness = createHarness({
+    recordGravityDragSample: () => harness.calls.push(["recordGravityDragSample"]),
+  });
+  const { ipcMain, calls } = harness;
+
+  ipcMain.send("drag-move");
+  ipcMain.send("drag-move");
+
+  assert.deepStrictEqual(calls.map((c) => c[0]), [
+    "moveWindowForDrag",
+    "recordGravityDragSample",
+    "moveWindowForDrag",
+    "recordGravityDragSample",
+  ]);
+});
+
+for (const landed of [true, false]) {
+  test(`gravity: forwards the held end-drag-reaction once when the fall ${landed ? "lands" : "is interrupted"}`, () => {
+    let falling = true;
+    let finishGravityFall;
+    const { ipcMain, calls } = createHarness({
+      isGravityFalling: () => falling,
+      setGravityFallEndHandler: (handler) => { finishGravityFall = handler; },
+    });
+    const forwarded = () => calls.filter(([name]) => name === "sendToRenderer");
+    const endReaction = ["sendToRenderer", "end-drag-reaction"];
+
+    ipcMain.send("end-drag-reaction");
+    ipcMain.send("end-drag-reaction");
+    assert.deepStrictEqual(forwarded(), []);
+
+    falling = false;
+    finishGravityFall(landed, landed ? { intensity: 0 } : null);
+    assert.deepStrictEqual(forwarded(), [endReaction]);
+    finishGravityFall(false, null);
+    assert.deepStrictEqual(forwarded(), [endReaction]);
+
+    ipcMain.send("end-drag-reaction");
+    assert.deepStrictEqual(forwarded(), [endReaction, endReaction]);
+  });
+}
+
+test("gravity: the first press after a squashed landing ends the squash in the renderer", () => {
+  let finishGravityFall;
+  const { ipcMain, calls } = createHarness({
+    setGravityFallEndHandler: (handler) => { finishGravityFall = handler; },
+  });
+  const sent = () => calls.filter(([name]) => name === "sendToRenderer").map(([, channel]) => channel);
+  const press = () => {
+    ipcMain.send("drag-lock", true);
+    ipcMain.send("drag-lock", false);
+  };
+
+  press();
+  assert.deepStrictEqual(sent(), [], "no landing: nothing to end");
+
+  finishGravityFall(true, { intensity: 0 });
+  finishGravityFall(false, null);
+  press();
+  assert.deepStrictEqual(sent(), [], "too soft to squash, or caught mid-air: nothing to end");
+
+  finishGravityFall(true, { intensity: 0.6 });
+  press();
+  press();
+  assert.deepStrictEqual(sent(), ["gravity-landed", "gravity-squash-end"], "once, on the next press");
+});
+
+test("gravity: drag-end starts one fall with the registered end handler after refreshing the idle visual", () => {
+  let finishGravityFall;
+  const harness = createHarness({
+    refreshIdleVisualAfterDrag: () => harness.calls.push(["refreshIdleVisualAfterDrag"]),
+    startGravityFall: (handler) => harness.calls.push(["startGravityFall", handler]),
+    setGravityFallEndHandler: (handler) => { finishGravityFall = handler; },
+  });
+  const { ipcMain, calls, state } = harness;
+  const startedFalls = () => calls.filter(([name]) => name === "startGravityFall");
+
+  ipcMain.send("drag-end");
+
+  assert.strictEqual(typeof finishGravityFall, "function");
+  assert.deepStrictEqual(startedFalls(), [["startGravityFall", finishGravityFall]]);
+  const refresh = calls.findIndex(([name]) => name === "refreshIdleVisualAfterDrag");
+  const start = calls.findIndex(([name]) => name === "startGravityFall");
+  assert.ok(refresh >= 0 && refresh < start);
+
+  state.miniMode = true;
+  ipcMain.send("drag-end");
+  assert.deepStrictEqual(startedFalls(), [["startGravityFall", finishGravityFall]]);
+});
+
+test("gravity: only a drag-end marked intentional lets the fall measure a throw", () => {
+  const intents = [];
+  const { ipcMain } = createHarness({
+    startGravityFall: (_handler, intentional) => intents.push(intentional),
+  });
+
+  ipcMain.send("drag-end", true);
+  ipcMain.send("drag-end", false);
+  ipcMain.send("drag-end");
+  ipcMain.send("drag-end", "true");
+
+  assert.deepStrictEqual(intents, [true, false, false, false]);
 });
 
 test("pet interaction IPC requires the roam cancel dependency", () => {
