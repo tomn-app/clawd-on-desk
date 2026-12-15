@@ -73,6 +73,15 @@ class FakeElement {
     if (!selector.startsWith(".")) return null;
     return byClass(this, selector.slice(1))[0] || null;
   }
+  // Supports ".class" and ".class[data-some-key]", enough for the renderers.
+  querySelectorAll(selector) {
+    const match = /^\.([\w-]+)(?:\[data-([\w-]+)\])?$/.exec(selector);
+    if (!match) return [];
+    const [, className, dataAttr] = match;
+    const dataKey = dataAttr && dataAttr.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+    return byClass(this, className).filter((element) =>
+      !dataKey || (element.dataset && element.dataset[dataKey] !== undefined));
+  }
   contains(target) { return target === this || descendants(this).includes(target); }
   closest(selector) {
     if (!selector.startsWith(".")) return null;
@@ -345,8 +354,10 @@ test("HUD and Dashboard render context usage with a percentage alone", async () 
   const rows = [session("qoder", { agentId: "qoder", contextUsage: { percent: 37 } })];
   const hud = await loadHud(rows);
   const [chip] = byClass(hud.root, "usage-chip");
-  assert.equal(chip?.textContent, "37%");
+  // The HUD draws a known percentage as a ring; the number lives in the tooltip.
+  assert.ok(chip?.classList.contains("usage-ring"));
   assert.equal(chip?.title, "37%");
+  assert.equal(chip?.getAttribute("aria-label"), "37%");
 
   const dashboard = await loadDashboard(rows);
   assert.deepEqual(byClass(dashboard.root, "context-usage-row").map((row) => row.textContent), ["Context usage: 37%"]);
