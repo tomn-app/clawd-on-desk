@@ -5627,6 +5627,33 @@ describe("Stop completion gate (#406)", () => {
     assert.ok(!soundsPlayed.includes("complete"), "completion sound must not play");
   });
 
+  it("reports the background task count of each local main Stop, and asks for live status before a timeout", () => {
+    const reports = [];
+    let status = "busy";
+    let asked = 0;
+    ctx.onClaudeBackgroundTasks = (info) => reports.push(info);
+    ctx.getClaudeLiveStatus = () => status;
+    ctx.refreshClaudeLiveStatus = () => { asked += 1; };
+    update(api, { id: "s1", state: "attention", event: "Stop", backgroundTasksCount: 2, agentPid: 1000, assistantLastOutput: "Started." });
+    update(api, { id: "s2", state: "attention", event: "Stop", backgroundTasksCount: 1, host: "devbox" });
+    assert.deepStrictEqual(reports, [{ sessionId: "s1", agentPid: 1000, count: 2 }]);
+    mock.timers.tick(5000); // the first Stop completes, so the next one is a visual duplicate
+    assert.strictEqual(api.sessions.get("s1").state, "idle");
+    update(api, { id: "s1", state: "attention", event: "Stop", agentPid: 1000, assistantLastOutput: "Done." });
+    assert.deepStrictEqual(reports[1], { sessionId: "s1", agentPid: 1000, count: 0 });
+
+    update(api, { id: "s1", state: "working", event: "PreToolUse", agentPid: 1000 });
+    api.cleanStaleSessions();
+    assert.strictEqual(asked, 0);
+    mock.timers.tick(310000);
+    api.cleanStaleSessions();
+    assert.ok(asked > 0);
+    assert.strictEqual(api.sessions.get("s1").state, "working");
+    status = "idle";
+    api.cleanStaleSessions();
+    assert.strictEqual(api.sessions.get("s1").state, "idle");
+  });
+
   it("exact typed background subagents hard-hold even with final assistant text (#952)", () => {
     update(api, {
       id: "s1",

@@ -218,9 +218,11 @@ const {
 } = require("./session-focus");
 const { focusCodexThreadTarget, focusDshDesktopTarget, focusCodeBuddyIdeTarget } = require("./session-focus-handoff");
 const {
-  createClaudeDesktopSidebarFocus,
-  shouldSelectClaudeDesktopSession,
-} = require("./claude-desktop-sidebar-focus");
+  createClaudeDesktopSessionLink,
+  shouldOpenClaudeDesktopSession,
+} = require("./claude-desktop-session-link");
+const { createClaudeLiveStatus } = require("./claude-live-status");
+const { createKeepAwake } = require("./keep-awake");
 const { createClaudeDesktopSessionFiles } = require("./claude-desktop-session-files");
 const _claudeDesktopSessionFiles = process.platform === "win32" ? createClaudeDesktopSessionFiles() : null;
 const { publishDshFocus } = require("./dsh-focus-stream");
@@ -2409,6 +2411,8 @@ let permDebugLog = null; // set after app.whenReady()
 let updateDebugLog = null; // set after app.whenReady()
 let sessionDebugLog = null; // set after app.whenReady()
 let focusDebugLog = null; // set after app.whenReady()
+let keepAwakeDebugLog = null; // set after app.whenReady()
+const _claudeLiveStatus = createClaudeLiveStatus({ log: (msg) => sessionLog(msg) });
 let recordWindowsProcessChainShadow = () => false;
 
 // #1326 follow-up: re-show an unanswered Claude Desktop wrap_up question (with
@@ -2717,6 +2721,9 @@ const _stateCtx = {
   refreshClaudeDesktopSessionFiles: () => {
     if (_claudeDesktopSessionFiles) _claudeDesktopSessionFiles.refresh().catch(() => {});
   },
+  getClaudeLiveStatus: (session) => _claudeLiveStatus.getStatus(session.rawSessionId),
+  refreshClaudeLiveStatus: () => { void _claudeLiveStatus.refresh(); },
+  onClaudeBackgroundTasks: (info) => keepAwake.setBackgroundTasks(info),
   hasReplyableCompletionMapping: (sessionId, session) => !!(
     telegramDirectSend
     && typeof telegramDirectSend.hasReplyableCompletionMapping === "function"
@@ -2912,7 +2919,6 @@ sessionAutomationCoordinator = createSessionAutomationCoordinator({
 // ── Keep-awake: block OS sleep while any agent task is in progress ──
 // State→in-progress mapping lives in state-session-snapshot.isSessionInProgress
 // (kept as a pure helper so the semantics are unit-tested).
-let powerSaveBlockerId = null;
 function anySessionInProgress() {
   if (_state.hasActiveCodexSubagents() || _state.hasActiveQoderSubagents()) return true;
   for (const [, s] of sessions) {
@@ -2921,27 +2927,17 @@ function anySessionInProgress() {
   return false;
 }
 function reconcilePowerSaveBlocker() {
-  try {
-    const shouldBlock = keepAwakeWhileWorking && anySessionInProgress();
-    const active = powerSaveBlockerId !== null && powerSaveBlocker.isStarted(powerSaveBlockerId);
-    if (shouldBlock && !active) {
-      powerSaveBlockerId = powerSaveBlocker.start("prevent-app-suspension");
-    } else if (!shouldBlock && active) {
-      powerSaveBlocker.stop(powerSaveBlockerId);
-      powerSaveBlockerId = null;
-    }
-  } catch (err) {
-    console.warn("Clawd: reconcilePowerSaveBlocker failed:", err);
-  }
+  keepAwake.reconcile();
 }
-function releasePowerSaveBlocker() {
-  try {
-    if (powerSaveBlockerId !== null && powerSaveBlocker.isStarted(powerSaveBlockerId)) {
-      powerSaveBlocker.stop(powerSaveBlockerId);
-    }
-  } catch {}
-  powerSaveBlockerId = null;
-}
+const keepAwake = createKeepAwake({
+  powerSaveBlocker,
+  isEnabled: () => keepAwakeWhileWorking,
+  isWorking: anySessionInProgress,
+  isProcessAlive: (pid) => {
+    try { process.kill(pid, 0); return true; } catch (err) { return err.code === "EPERM"; }
+  },
+  log: keepAwakeLog,
+});
 
 // ── Hit-test: SVG bounding box → screen coordinates ──
 function getHitRectScreen(bounds) { return petWindowRuntime.getHitRectScreen(bounds); }
@@ -3045,14 +3041,20 @@ function getFocusableLocalHudSessionIds() {
   return selectFocusableLocalHudSessionIds(_state.buildSessionSnapshot(), { osPlatform: process.platform });
 }
 
-const _claudeDesktopSidebarFocus = createClaudeDesktopSidebarFocus({ focusLog });
+const _claudeDesktopSessionLink = createClaudeDesktopSessionLink({
+  resolveDesktopSessionId: (rawSessionId) => (
+    _claudeDesktopSessionFiles ? _claudeDesktopSessionFiles.resolveDesktopSessionId(rawSessionId) : null
+  ),
+  openExternal: (url) => shell.openExternal(url),
+  focusLog,
+});
 
 function focusTerminalSession(session, sessionId, requestSource) {
   if (!session || (!session.sourcePid && !session.orcaPaneKey)) return false;
   // Claude Desktop: the walk below raises the window; this also opens the
-  // clicked session in its sidebar. Runs alongside, never blocks the focus.
-  if (shouldSelectClaudeDesktopSession(session, process.platform)) {
-    _claudeDesktopSidebarFocus.selectSession(session, String(sessionId)).catch(() => {});
+  // clicked session in it. Runs alongside, never blocks the focus.
+  if (shouldOpenClaudeDesktopSession(session, process.platform)) {
+    _claudeDesktopSessionLink.openSession(session, String(sessionId)).catch(() => {});
   }
   return focusTerminalWindow({
     sourcePid: session.sourcePid,
@@ -3618,6 +3620,12 @@ ipcMain.on("sound-playback-error", (_event, payload) => {
     : "unknown";
   sessionLog(`sound playback error phase=${phase || "unknown"} message=${message || "unknown"}`);
 });
+
+function keepAwakeLog(msg) {
+  if (!keepAwakeDebugLog) return;
+  const { rotatedAppend } = require("./log-rotate");
+  rotatedAppend(keepAwakeDebugLog, `[${formatLocalTimestamp()}] ${msg}\n`);
+}
 
 function focusLog(msg) {
   if (!focusDebugLog) return;
@@ -6657,6 +6665,7 @@ if (!gotTheLock) {
     updateDebugLog = path.join(app.getPath("userData"), "update-debug.log");
     sessionDebugLog = path.join(app.getPath("userData"), "session-debug.log");
     focusDebugLog = path.join(app.getPath("userData"), "focus-debug.log");
+    keepAwakeDebugLog = path.join(app.getPath("userData"), "keep-awake.log");
     const { createWindowsProcessChainShadowLogger } = require("./windows-process-chain-shadow-log");
     recordWindowsProcessChainShadow = createWindowsProcessChainShadowLogger({
       filePath: path.join(app.getPath("userData"), "windows-process-chain-shadow.log"),
@@ -6842,7 +6851,7 @@ if (!gotTheLock) {
     // CoInitializeEx count (see win-cloak-recovery.js dispose()).
     _cloakInspector.dispose();
     try { stopUpdateScheduler(); } catch {}
-    releasePowerSaveBlocker();
+    keepAwake.dispose();
     flushRuntimeStateToPrefs();
     globalShortcut.unregisterAll();
     void settingsSizePreviewSession.cleanup();

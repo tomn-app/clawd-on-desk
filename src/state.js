@@ -22,7 +22,9 @@ const {
 } = require("./state-visual-resolver");
 const {
   getStaleSessionDecision,
+  isLocalClaudeSession,
   isLocalClaudeDesktopSession,
+  needsClaudeLiveStatus,
   isWorkingLikeState,
 } = require("./state-stale-cleanup");
 const {
@@ -3245,6 +3247,12 @@ function updateSession(sessionId, state, event, opts = {}) {
     && state === "attention"
     && srcAgentId === "claude-code"
     && !normalizedSubagentId;
+  // Background tasks outlive the turn and its row; keep-awake tracks them alone.
+  // A Stop whose celebration is a duplicate still carries a fresh task count.
+  if (isClaudeMainStop && !srcHost && !srcWslDistro && !srcHeadless
+    && typeof ctx.onClaudeBackgroundTasks === "function") {
+    ctx.onClaudeBackgroundTasks({ sessionId, agentPid: srcAgentPid, count: backgroundTasksCount });
+  }
   const completionVisual = isClaudeMainStop
     ? completionVisualForHint(existing && existing.displayHint)
     : null;
@@ -4102,6 +4110,12 @@ function cleanStaleSessions() {
       if (isLocalClaudeDesktopSession(s)) { ctx.refreshClaudeDesktopSessionFiles(); break; }
     }
   }
+  // Same pattern: ask just before a silent Claude turn would time out.
+  if (typeof ctx.refreshClaudeLiveStatus === "function") {
+    for (const s of sessions.values()) {
+      if (needsClaudeLiveStatus(s, now, staleConfig)) { ctx.refreshClaudeLiveStatus(); break; }
+    }
+  }
   for (const [id, s] of sessions) {
     const childActivityAt = codexSubagentPresentation.lastActivity(id);
     const staleSession = childActivityAt === null ? s : {
@@ -4118,6 +4132,9 @@ function cleanStaleSessions() {
       staleConfig,
       hasPendingClaudeInteraction,
       getClaudeDesktopSessionState,
+      claudeLiveStatus: typeof ctx.getClaudeLiveStatus === "function" && isLocalClaudeSession(s)
+        ? ctx.getClaudeLiveStatus(s)
+        : null,
       hasPendingApprovalReminder: (isLocalApprovalReminderSession(s) && pendingApprovalSessionIds.has(id))
         || (isTerminalWaitSession(s) && terminalWaitSessionIds.has(id)),
       hasReplyableCompletionMapping: typeof ctx.hasReplyableCompletionMapping === "function"

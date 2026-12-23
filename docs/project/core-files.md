@@ -10,6 +10,9 @@ This document holds the per-file responsibility table that was previously embedd
 | `src/server.js` + `src/server-route-state.js` + `src/server-route-permission.js` | HTTP 服务、端口发现、`/state` / `/permission` 路由 |
 | `src/agent-runtime-main.js` + `src/integration-sync.js` | local monitor / official hook 仲裁、Codex turn fence、按 gate 的集成同步 |
 | `src/state.js` | 状态机、多会话合并、优先级、自动回退、睡眠/DND |
+| `src/keep-awake.js` | 阻止系统空闲睡眠：会话进行中，或 Claude 回合结束后仍有后台任务（最长 60 分钟）；每次持有/释放写入 `keep-awake.log` |
+| `src/claude-live-status.js` | 用 `claude agents --json` 查询 Claude 会话是否仍 busy，供 working 超时判断 |
+| `src/claude-desktop-session-files.js` + `src/claude-desktop-session-link.js` | 只读 Claude 桌面版会话文件（归档/未读/桌面会话 id），点击时用 `claude://claude.ai/epitaxy/local_…` 打开该会话 |
 | `src/renderer.js` | 动画切换、SVG 预加载、眼球追踪渲染 |
 | `src/permission.js` + `src/permission-automation-policy.js` + `src/session-automation-coordinator.js` | 权限气泡、自动化策略、per-session 授权与决策回包；远程 client 由 `main.js` 注入 |
 | `src/pet-window-runtime.js` + `src/floating-window-runtime.js` + `src/topmost-runtime.js` | 双窗口 owner、浮层重排、z-order / fullscreen / focusability |

@@ -1,6 +1,7 @@
 "use strict";
 
-// Read-only view of Claude Desktop's own session files, used to decide when a
+// Read-only view of Claude Desktop's own session files. It maps a hook session
+// id to Claude Desktop's own id (for its session link), and decides when a
 // finished Claude Desktop (Code tab) session may leave the HUD:
 //   - archived in Claude Desktop      -> drop it now
 //   - finished but not yet viewed     -> keep it past the idle timeout
@@ -28,10 +29,36 @@
 
 const fs = require("fs");
 const path = require("path");
-const { getClaudeDesktopSessionsRoot, listSessionFiles } = require("./claude-desktop-sidebar-focus");
 
 const REFRESH_MIN_INTERVAL_MS = 5000;
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
+const SESSION_FILE_RE = /^local_[A-Za-z0-9_-]+\.json$/;
+
+function getClaudeDesktopSessionsRoot(env = process.env) {
+  const appData = env && typeof env.APPDATA === "string" ? env.APPDATA : "";
+  return appData ? path.join(appData, "Claude", "claude-code-sessions") : null;
+}
+
+async function listSessionFiles(root, fsp) {
+  const files = [];
+  let level1;
+  try { level1 = await fsp.readdir(root, { withFileTypes: true }); } catch { return files; }
+  for (const a of level1) {
+    if (!a.isDirectory()) continue;
+    let level2;
+    try { level2 = await fsp.readdir(path.join(root, a.name), { withFileTypes: true }); } catch { continue; }
+    for (const b of level2) {
+      if (!b.isDirectory()) continue;
+      const dir = path.join(root, a.name, b.name);
+      let entries;
+      try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { continue; }
+      for (const e of entries) {
+        if (e.isFile() && SESSION_FILE_RE.test(e.name)) files.push(path.join(dir, e.name));
+      }
+    }
+  }
+  return files;
+}
 
 function finiteOr0(value) {
   return Number.isFinite(value) ? value : 0;
@@ -79,12 +106,13 @@ function createClaudeDesktopSessionFiles(options = {}) {
   const nowFn = typeof options.now === "function" ? options.now : Date.now;
   const fileCache = new Map(); // file -> { mtimeMs, size, record }
   let byId = new Map(); // cli session id -> { archived, unread }
+  let desktopIdById = new Map(); // cli session id -> local_<uuid> to open
   let lastRefreshAt = 0;
   let inFlight = null;
 
   async function doRefresh() {
     const root = getClaudeDesktopSessionsRoot(env);
-    if (!root) { byId = new Map(); return; }
+    if (!root) { byId = new Map(); desktopIdById = new Map(); return; }
     const files = await listSessionFiles(root, fsp);
     const seen = new Set();
     for (const file of files) {
@@ -107,6 +135,7 @@ function createClaudeDesktopSessionFiles(options = {}) {
     const archivedBySessionId = new Map();
     for (const r of records) if (r.sessionId) archivedBySessionId.set(r.sessionId, r.isArchived);
     const next = new Map();
+    const nextDesktopIds = new Map();
     records.forEach((r, i) => {
       const parentArchived = r.parentSessionId ? archivedBySessionId.get(r.parentSessionId) === true : false;
       const state = {
@@ -116,8 +145,15 @@ function createClaudeDesktopSessionFiles(options = {}) {
       // The current cliSessionId wins over another file's prior id.
       next.set(r.ids[0], state);
       for (const id of r.ids.slice(1)) if (!next.has(id)) next.set(id, state);
+      // A side chat has no page of its own; open its parent.
+      const desktopId = r.parentSessionId || r.sessionId;
+      if (desktopId) {
+        nextDesktopIds.set(r.ids[0], desktopId);
+        for (const id of r.ids.slice(1)) if (!nextDesktopIds.has(id)) nextDesktopIds.set(id, desktopId);
+      }
     });
     byId = next;
+    desktopIdById = nextDesktopIds;
   }
 
   function refresh({ force = false } = {}) {
@@ -135,10 +171,17 @@ function createClaudeDesktopSessionFiles(options = {}) {
     return byId.get(rawSessionId) || null;
   }
 
-  return { refresh, getState };
+  // Claude Desktop's id for a hook session id; null when it has no record.
+  async function resolveDesktopSessionId(rawSessionId) {
+    if (!desktopIdById.has(rawSessionId)) await refresh({ force: true });
+    return desktopIdById.get(rawSessionId) || null;
+  }
+
+  return { refresh, getState, resolveDesktopSessionId };
 }
 
 module.exports = {
+  getClaudeDesktopSessionsRoot,
   createClaudeDesktopSessionFiles,
   parseSessionRecord,
   computeUnread,

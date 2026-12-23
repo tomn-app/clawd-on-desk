@@ -115,6 +115,20 @@ describe("createClaudeDesktopSessionFiles", () => {
     assert.deepStrictEqual(reader.getState("tttttttt"), { archived: false, unread: false });
   });
 
+  it("resolves the id to open, using the parent for a side chat and refreshing for a new session", async () => {
+    const { write, reader } = setup();
+    write("local_p.json", { sessionId: "local_p", cliSessionId: "pppppppp", priorCliSessionIds: ["oldppppp"] });
+    write("local_s.json", {
+      sessionId: "local_s", cliSessionId: "ssssssss", spawnedFrom: { sessionId: "local_p", btw: true },
+    });
+    assert.strictEqual(await reader.resolveDesktopSessionId("pppppppp"), "local_p");
+    assert.strictEqual(await reader.resolveDesktopSessionId("oldppppp"), "local_p");
+    assert.strictEqual(await reader.resolveDesktopSessionId("ssssssss"), "local_p");
+    write("local_n.json", { sessionId: "local_n", cliSessionId: "nnnnnnnn" });
+    assert.strictEqual(await reader.resolveDesktopSessionId("nnnnnnnn"), "local_n");
+    assert.strictEqual(await reader.resolveDesktopSessionId("missing1"), null);
+  });
+
   it("throttles refreshes and picks up changed and deleted files", async () => {
     const { dir, write, reader, tick } = setup();
     write("local_a.json", { cliSessionId: "aaaaaaaa", lastFocusedAt: 100, lastTurnEdgeAt: 50 });

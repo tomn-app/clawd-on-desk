@@ -15,6 +15,7 @@ const {
   isLocalTraeDesktopIdleSession,
   isLocalWorkBuddyDesktopIdleSession,
   isLocalClaudeDesktopIdleSession,
+  needsClaudeLiveStatus,
   isLocalQoderDesktopIdleSession,
   isLocalCodeBuddyIdeSession,
   getStaleSessionDecision,
@@ -124,6 +125,7 @@ function decision(target, overrides = {}) {
     hasPendingClaudeInteraction: overrides.hasPendingClaudeInteraction,
     hasReplyableCompletionMapping: overrides.hasReplyableCompletionMapping,
     getClaudeDesktopSessionState: overrides.getClaudeDesktopSessionState,
+    claudeLiveStatus: overrides.claudeLiveStatus,
     isQoderDesktopSession: overrides.isQoderDesktopSession,
   });
   return { result, calls };
@@ -786,6 +788,33 @@ describe("state stale cleanup decisions", () => {
       alivePids: new Set([60, 61]),
       staleConfig,
     }).result, { action: "idle", reason: "working-timeout", updateTimestamp: true });
+  });
+
+  it("keeps a silent Claude turn working only while Claude Code reports it busy", () => {
+    const silent = (over) => claudeDesktopSession({ state: "executing", updatedAt: 1000000 - 310_000, ...over });
+    const run = (over, claudeLiveStatus, alive = [60, 61]) => decision(silent(over), {
+      alivePids: new Set(alive), claudeLiveStatus,
+    }).result;
+    const timedOut = { action: "idle", reason: "working-timeout", updateTimestamp: true };
+    assert.deepStrictEqual(run({}, "busy"), { action: null });
+    assert.deepStrictEqual(run({ claudeEntrypoint: "cli" }, "busy"), { action: null });
+    assert.deepStrictEqual(run({}, "idle"), timedOut);
+    assert.deepStrictEqual(run({}, "waiting"), timedOut);
+    assert.deepStrictEqual(run({}, null), timedOut);
+    assert.deepStrictEqual(run({ host: "devbox" }, "busy"), timedOut);
+    assert.deepStrictEqual(run({}, "busy", [61]), { action: "delete", reason: "agent-exit" });
+  });
+
+  it("asks for Claude's live status only shortly before the working timeout", () => {
+    const at = (age, over) => needsClaudeLiveStatus(
+      claudeDesktopSession({ state: "working", updatedAt: 1000000 - age, ...over }), 1000000, { workingStaleMs: 300_000 },
+    );
+    assert.strictEqual(at(260_000), false);
+    assert.strictEqual(at(280_000), true);
+    assert.strictEqual(at(280_000, { state: "idle" }), false);
+    assert.strictEqual(at(280_000, { agentId: "codex" }), false);
+    assert.strictEqual(at(280_000, { headless: true }), false);
+    assert.strictEqual(needsClaudeLiveStatus(claudeDesktopSession({ state: "working", updatedAt: 0 }), 1000000, { workingStaleMs: 0 }), false);
   });
 
   for (const [label, isQoderDesktopSession] of [

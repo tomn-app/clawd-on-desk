@@ -10,6 +10,7 @@ const { isWslSourced } = require("./remote-process-metadata");
 const SESSION_STALE_MS = 600000;
 const WORKING_STALE_MS = 300000;
 const DETACHED_IDLE_STALE_MS = 30000;
+const CLAUDE_LIVE_STATUS_LEAD_MS = 30000;
 const CODEX_LOCAL_WORKING_STALE_FLOOR_MS = 20 * 60 * 1000;
 const OPENCODE_LOCAL_WORKING_STALE_FLOOR_MS = 20 * 60 * 1000;
 
@@ -112,15 +113,29 @@ function isQoderDesktopSession(session, options) {
   }
 }
 
-function isLocalClaudeDesktopSession(session) {
+function isLocalClaudeSession(session) {
   return !!session
     && session.agentId === "claude-code"
     && !session.host
     && !session.headless
     // A WSL session can carry only wslDistro (no host prefix), so exclude both
     // markers explicitly; its Linux PIDs must never be probed as local ones.
-    && !isWslSourced({ wslDistro: session.wslDistro, host: session.host })
-    && session.claudeEntrypoint === "claude-desktop";
+    && !isWslSourced({ wslDistro: session.wslDistro, host: session.host });
+}
+
+function isLocalClaudeDesktopSession(session) {
+  return isLocalClaudeSession(session) && session.claudeEntrypoint === "claude-desktop";
+}
+
+// True shortly before the working timeout would mark a silent local Claude turn
+// idle, so the caller can ask Claude Code for its real status in time.
+function needsClaudeLiveStatus(session, now, staleConfig) {
+  const configured = staleConfig && staleConfig.workingStaleMs;
+  const workingStaleMs = Number.isFinite(configured) ? configured : WORKING_STALE_MS;
+  return workingStaleMs > 0
+    && isLocalClaudeSession(session)
+    && isWorkingLikeState(session.state)
+    && now - (Number(session.updatedAt) || 0) > workingStaleMs - CLAUDE_LIVE_STATUS_LEAD_MS;
 }
 
 function isLocalClaudeDesktopIdleSession(session) {
@@ -399,6 +414,11 @@ function getStaleSessionDecision(session, options = {}) {
     ) {
       return { action: "delete", reason: "working-source-exit" };
     }
+    // Hooks are silent during a long tool call or think. Claude Code itself
+    // says the turn is still running, so age alone must not end it.
+    if (workingWindowElapsed && isLocalClaudeSession(session) && options.claudeLiveStatus === "busy") {
+      return { action: null };
+    }
     if (workingWindowElapsed) {
       return { action: "idle", reason: "working-timeout", updateTimestamp: true };
     }
@@ -447,8 +467,10 @@ module.exports = {
   isLocalZcodeDesktopIdleSession,
   isLocalTraeDesktopIdleSession,
   isLocalWorkBuddyDesktopIdleSession,
+  isLocalClaudeSession,
   isLocalClaudeDesktopSession,
   isLocalClaudeDesktopIdleSession,
+  needsClaudeLiveStatus,
   isLocalCodeBuddyIdeSession,
   isLocalQoderDesktopIdleSession,
   getStaleSessionDecision,
